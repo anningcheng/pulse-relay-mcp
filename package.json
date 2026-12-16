@@ -1,0 +1,22 @@
+{
+  "name": "pulse-relay",
+  "version": "1.0.0",
+  "description": "Low-latency OpenAI-compatible relay bridge for ChatGPT Dot via MCP, OAuth 2.1, and Standard Webhooks",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "express": "^5.1.0",
+    "gpt-tokenizer": "^2.9.0",
+    "ipaddr.js": "^2.2.0",
+    "standardwebhooks": "^1.0.0",
+    "ws": "8.23.2",
+    "zod": "^3.25.0"
+  }
+}
