@@ -486,13 +486,16 @@ export class PulseScheduler {
     }
   }
 
-  #armTurnTimeout(task) {
+  #armTurnTimeout(task, overrideMs = null) {
     if (task.turnTimer) {
       clearTimeout(task.turnTimer);
     }
+    const timeoutMs = Number.isInteger(overrideMs) && overrideMs > 0
+      ? overrideMs
+      : this.config.TURN_TIMEOUT_MS;
     task.turnTimer = setTimeout(() => {
       this.#failTask(task, 504, 'Worker turn timed out', 'timeout');
-    }, this.config.TURN_TIMEOUT_MS);
+    }, timeoutMs);
     task.turnTimer.unref?.();
   }
 
@@ -1034,6 +1037,22 @@ export class PulseScheduler {
         matchedTask.status = 'claimed';
         this.#armTurnTimeout(matchedTask);
         return this.#attachHttpWaiter(matchedTask, { onDelta, signal });
+      }
+    }
+
+    // If the same session has an abandoned waiting_tool task and this request is a fresh user
+    // turn (not carrying its tool receipt), abort the stale waiting_tool task immediately so
+    // the user's new message doesn't deadlock behind SESSION_QUEUE_WAIT_MS.
+    const existingSlot = this.sessionQueues.get(sessionKey);
+    if (existingSlot?.activeTaskId && existingSlot.activeTaskId !== 'reserved') {
+      const existingTask = this.tasks.get(existingSlot.activeTaskId);
+      if (existingTask && existingTask.status === 'waiting_tool') {
+        this.#failTask(
+          existingTask,
+          499,
+          'Superseded by a new user message on the same session',
+          'aborted',
+        );
       }
     }
 
@@ -1706,7 +1725,7 @@ export class PulseScheduler {
       task.toolCallsCount += normalizedCalls.length;
       task.toolRequestsByRequestId.set(reqKey, batch);
       task.status = 'waiting_tool';
-      this.#armTurnTimeout(task);
+      this.#armTurnTimeout(task, Math.min(this.config.TURN_TIMEOUT_MS, 600_000));
 
       this.telemetry.mark(task.taskId, 'firstChunkAt');
 
@@ -1765,7 +1784,7 @@ export class PulseScheduler {
     task.toolRequestsByRequestId.set(reqKey, callRecord);
     task.toolCallsById.set(callId, callRecord);
     task.status = 'waiting_tool';
-    this.#armTurnTimeout(task);
+    this.#armTurnTimeout(task, Math.min(this.config.TURN_TIMEOUT_MS, 600_000));
 
     const toolCalls = [
       {

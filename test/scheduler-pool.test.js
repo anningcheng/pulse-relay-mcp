@@ -2003,3 +2003,62 @@ test('deliverWork with reasoning: true streams milestone deltas without pollutin
   assert.equal(nonStreamRes.ok, true);
   assert.equal(nonStreamRes.content, 'Done!');
 });
+
+test('New user message on same session immediately supersedes abandoned waiting_tool task instead of deadlocking', async (t) => {
+  const { scheduler } = makeScheduler(t, {
+    config: {
+      SESSION_QUEUE_WAIT_MS: 2000,
+      TOOL_SHORT_WAIT_MS: 1000,
+      TOOL_POLL_WAIT_MS: 1500,
+      WARM_POOL_SIZE: 0,
+    },
+  });
+
+  const workerId = { 'openai/session': 's-sup-1', windowId: 'w-sup-1', agentName: 'pr_sup_1', executionModel: 'gpt-6.3-astra', reasoningEffort: 'low' };
+  const turn1Promise = scheduler.submit({
+    sessionId: 'sess-interrupt-1',
+    model: 'gpt-6.3-astra',
+    reasoningEffort: 'low',
+    messages: [{ role: 'user', content: 'Run tool' }],
+    tools: [{ type: 'function', function: { name: 'run_cmd', parameters: { type: 'object' } } }],
+  });
+  await new Promise((r) => setImmediate(r));
+
+  const task1 = scheduler.listWork().find((i) => i.kind === 'task');
+  assert.ok(task1);
+  scheduler.claimWork({ taskId: task1.taskId }, workerId);
+
+  const invokePromise = scheduler.invokeClientTool(
+    { taskId: task1.taskId, requestId: 'req-sup-1', name: 'run_cmd', args: { cmd: 'ls' } },
+    workerId,
+  );
+
+  // Turn 1 returns tool_call to client, leaving task1 in waiting_tool
+  const turn1Res = await turn1Promise;
+  assert.equal(turn1Res.ok, true);
+  assert.equal(turn1Res.toolCalls.length, 1);
+
+  // User interrupts and sends a brand-new message WITHOUT tool_call_output on the same session
+  const t0 = Date.now();
+  const turn2Promise = scheduler.submit({
+    sessionId: 'sess-interrupt-1',
+    model: 'gpt-6.3-astra',
+    reasoningEffort: 'low',
+    messages: [{ role: 'user', content: '[Request interrupted by user] Do something else' }],
+  });
+
+  // Old waiting_tool call must abort immediately (well under SESSION_QUEUE_WAIT_MS)
+  const invokeRes = await invokePromise;
+  assert.equal(invokeRes.state, 'aborted');
+  assert.ok(Date.now() - t0 < 500, 'Expected immediate supersede without waiting for session queue timeout');
+
+  await new Promise((r) => setImmediate(r));
+  const task2 = scheduler.listWork().find((i) => i.kind === 'task' && i.taskId !== task1.taskId);
+  assert.ok(task2, 'Expected new task2 to enqueue immediately');
+  scheduler.claimWork({ taskId: task2.taskId }, workerId);
+  scheduler.deliverWork({ taskId: task2.taskId, text: 'Recovered!' }, workerId);
+
+  const turn2Res = await turn2Promise;
+  assert.equal(turn2Res.ok, true);
+  assert.equal(turn2Res.content, 'Recovered!');
+});
