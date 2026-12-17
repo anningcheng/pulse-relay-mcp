@@ -291,9 +291,14 @@ export function createWebhookHub(db, config, deps = {}) {
       method: 'POST',
       headers,
       body: bodyString,
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     });
+
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new Error(`Webhook challenge redirect rejected (HTTP ${response.status})`);
+    }
 
     if (!response.ok) {
       await response.body?.cancel?.().catch(() => {});
@@ -333,54 +338,59 @@ export function createWebhookHub(db, config, deps = {}) {
     });
 
     targetServer.setRequestHandler(EventsSubscribeRequestSchema, async (request) => {
-      const params = request.params || {};
-      const eventName = params.event || params.eventName || params.name;
-      if (eventName !== PULSE_READY_EVENT) {
-        throw new Error(`Unsupported event: ${String(eventName)}`);
+      try {
+        const params = request.params || {};
+        const eventName = params.event || params.eventName || params.name;
+        if (eventName !== PULSE_READY_EVENT) {
+          throw new Error(`Unsupported event: ${String(eventName)}`);
+        }
+
+        const delivery = params.delivery && typeof params.delivery === 'object' ? params.delivery : null;
+        const rawUrl =
+          delivery?.url || params.url || params.webhookUrl || params.targetUrl || params.callbackUrl;
+        const validatedUrl = await validateWebhookUrl(rawUrl, lookupFn);
+
+        const rawSecret =
+          typeof delivery?.secret === 'string' && delivery.secret.trim()
+            ? delivery.secret.trim()
+            : typeof params.secret === 'string' && params.secret.trim()
+              ? params.secret.trim()
+              : typeof params.signingSecret === 'string' && params.signingSecret.trim()
+                ? params.signingSecret.trim()
+                : `whsec_${crypto.randomBytes(32).toString('base64')}`;
+
+        const subscriptionId = urlSubscriptionId(validatedUrl);
+        await verifyChallenge(validatedUrl, rawSecret, subscriptionId);
+
+        const now = Date.now();
+        const hasExplicitTtl =
+          typeof params.ttlMs === 'number' && Number.isFinite(params.ttlMs) && params.ttlMs > 0;
+        const expiresAt = hasExplicitTtl ? Math.min(253402300799000, now + params.ttlMs) : null;
+        const refreshBeforeTs = expiresAt ?? Math.min(253402300799000, now + 365 * 24 * 60 * 60 * 1000);
+
+        stmts.insertSub.run(
+          subscriptionId,
+          PULSE_READY_EVENT,
+          cipher.encrypt(validatedUrl),
+          cipher.encrypt(rawSecret),
+          now,
+          now,
+          expiresAt
+        );
+
+        return {
+          id: subscriptionId,
+          subscriptionId,
+          event: PULSE_READY_EVENT,
+          secret: rawSecret,
+          refreshBefore: new Date(refreshBeforeTs).toISOString(),
+          cursor: null,
+          truncated: false,
+        };
+      } catch (err) {
+        console.error('[webhooks] events/subscribe failed:', err?.message || err);
+        throw err;
       }
-
-      const delivery = params.delivery && typeof params.delivery === 'object' ? params.delivery : null;
-      const rawUrl =
-        delivery?.url || params.url || params.webhookUrl || params.targetUrl || params.callbackUrl;
-      const validatedUrl = await validateWebhookUrl(rawUrl, lookupFn);
-
-      const rawSecret =
-        typeof delivery?.secret === 'string' && delivery.secret.trim()
-          ? delivery.secret.trim()
-          : typeof params.secret === 'string' && params.secret.trim()
-            ? params.secret.trim()
-            : typeof params.signingSecret === 'string' && params.signingSecret.trim()
-              ? params.signingSecret.trim()
-              : `whsec_${crypto.randomBytes(32).toString('base64')}`;
-
-      const subscriptionId = urlSubscriptionId(validatedUrl);
-      await verifyChallenge(validatedUrl, rawSecret, subscriptionId);
-
-      const now = Date.now();
-      const hasExplicitTtl =
-        typeof params.ttlMs === 'number' && Number.isFinite(params.ttlMs) && params.ttlMs > 0;
-      const expiresAt = hasExplicitTtl ? Math.min(253402300799000, now + params.ttlMs) : null;
-      const refreshBeforeTs = expiresAt ?? Math.min(253402300799000, now + 365 * 24 * 60 * 60 * 1000);
-
-      stmts.insertSub.run(
-        subscriptionId,
-        PULSE_READY_EVENT,
-        cipher.encrypt(validatedUrl),
-        cipher.encrypt(rawSecret),
-        now,
-        now,
-        expiresAt
-      );
-
-      return {
-        id: subscriptionId,
-        subscriptionId,
-        event: PULSE_READY_EVENT,
-        secret: rawSecret,
-        refreshBefore: new Date(refreshBeforeTs).toISOString(),
-        cursor: null,
-        truncated: false,
-      };
     });
 
     targetServer.setRequestHandler(EventsUnsubscribeRequestSchema, async (request) => {
@@ -455,10 +465,10 @@ export function createWebhookHub(db, config, deps = {}) {
           method: 'POST',
           headers,
           body: bodyString,
-          redirect: 'error',
+          redirect: 'manual',
           signal: combineSignals(signal, HTTP_TIMEOUT_MS),
         });
-        const ok = response.ok;
+        const ok = response.ok && !(response.status >= 300 && response.status < 400);
         await response.body?.cancel?.().catch(() => {});
         if (ok) {
           return true;
