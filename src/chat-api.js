@@ -1,65 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import { listModelIds, resolveModelRoute } from './models.js';
+import { extractRichContentAndImages } from './media.js';
 
 const MODEL_CREATED_TS = 1735689600;
 const SSE_KEEPALIVE_MS = 10_000;
-
-function extractContentText(content) {
-  if (content == null) return '';
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return String(content);
-
-  const parts = [];
-  for (const part of content) {
-    if (part == null) continue;
-    if (typeof part === 'string') {
-      parts.push(part);
-      continue;
-    }
-    if (typeof part !== 'object') {
-      parts.push(String(part));
-      continue;
-    }
-
-    const type = part.type;
-    if (type === 'text' || type === 'input_text' || type === 'output_text') {
-      if (typeof part.text === 'string') {
-        parts.push(part.text);
-      } else if (part.text && typeof part.text.value === 'string') {
-        parts.push(part.text.value);
-      }
-    } else if (type === 'image_url' || type === 'input_image') {
-      const url = typeof part.image_url === 'string'
-        ? part.image_url
-        : part.image_url?.url || part.url || '';
-      const label = url.startsWith('data:')
-        ? 'inline data URI'
-        : url
-          ? url.slice(0, 120)
-          : 'embedded';
-      parts.push(`[Image attached: ${label}]`);
-    } else if (type === 'input_audio') {
-      parts.push('[Audio attached]');
-    } else if (type === 'refusal' && typeof part.refusal === 'string') {
-      parts.push(part.refusal);
-    } else if (typeof part.text === 'string') {
-      parts.push(part.text);
-    } else {
-      parts.push(`[Unsupported content block: ${type || 'unknown'}]`);
-    }
-  }
-  return parts.join('\n');
-}
 
 function normalizeMessages(rawMessages) {
   const normalized = [];
   for (const msg of rawMessages) {
     if (!msg || typeof msg !== 'object') continue;
     const role = typeof msg.role === 'string' ? msg.role : 'user';
+    const { text, images } = extractRichContentAndImages(msg.content);
     const out = {
       role,
-      content: extractContentText(msg.content),
+      content: text,
     };
+    if (images.length > 0) {
+      out.images = images;
+    }
     if (typeof msg.name === 'string' && msg.name) {
       out.name = msg.name;
     }
@@ -152,6 +110,22 @@ export function installChatApi(app, scheduler, _config) {
       object: 'model',
       created: MODEL_CREATED_TS,
       owned_by: 'pulse-relay',
+      modalities: {
+        input: ['text', 'image'],
+        output: ['text'],
+      },
+      input_modalities: ['text', 'image'],
+      output_modalities: ['text'],
+      capabilities: {
+        vision: true,
+        tool_calling: true,
+        reasoning: true,
+      },
+      architecture: {
+        modality: 'text+image->text',
+        input_modalities: ['text', 'image'],
+        output_modalities: ['text'],
+      },
     }));
     res.json({
       object: 'list',

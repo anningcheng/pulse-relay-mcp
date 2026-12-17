@@ -197,3 +197,163 @@ test('MCP 2026-07-28: discover instructions, base64 Mcp-Name header, structured 
   });
   assert.equal(cancelRes.status, 202);
 });
+
+test('Multimodal image support: /v1/models declares image input and Chat/Tool images pass through as MCP image blocks', async (t) => {
+  const db = openDatabase(':memory:');
+  const config = loadConfig({
+    PUBLIC_URL: 'https://relay.vision.test',
+    API_KEY: 'k'.repeat(40),
+    OWNER_CODE: 'c'.repeat(40),
+    EVENT_KEY: crypto.randomBytes(32).toString('base64url'),
+    WARM_POOL_SIZE: 0,
+    TOOL_SHORT_WAIT_MS: 2000,
+  });
+  const app = createApp(db, config);
+  const server = http.createServer(app);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => {
+    app.scheduler.close();
+    await new Promise((r) => server.close(r));
+    db.close();
+  });
+
+  // 1. /v1/models declares image input capability
+  const modelsRes = await fetch(`${baseUrl}/v1/models`, {
+    headers: { Authorization: `Bearer ${config.API_KEY}` },
+  });
+  assert.equal(modelsRes.status, 200);
+  const modelsJson = await modelsRes.json();
+  const ultra = modelsJson.data.find((m) => m.id === 'gpt-6.3-astra-ultra');
+  assert.ok(ultra);
+  assert.deepEqual(ultra.modalities.input, ['text', 'image']);
+  assert.equal(ultra.capabilities.vision, true);
+
+  // Mint OAuth token
+  const redirectUri = 'https://chatgpt.com/connector_platform_oauth_redirect';
+  const dcr = await (await fetch(`${baseUrl}/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ client_name: 'V', redirect_uris: [redirectUri], token_endpoint_auth_method: 'none', scope: 'mcp:read mcp:write' }),
+  })).json();
+  const ver = crypto.randomBytes(32).toString('base64url');
+  const ch = crypto.createHash('sha256').update(ver).digest('base64url');
+  const html = await (await fetch(`${baseUrl}/authorize?response_type=code&client_id=${dcr.client_id}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=mcp:read%20mcp:write&code_challenge=${ch}&code_challenge_method=S256`)).text();
+  const nonce = /name="nonce"\s+value="([^"]+)"/.exec(html)[1];
+  const ap = await fetch(`${baseUrl}/authorize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: config.PUBLIC_URL },
+    body: new URLSearchParams({ nonce, owner_code: config.OWNER_CODE, action: 'approve' }),
+    redirect: 'manual',
+  });
+  const code = new URL(ap.headers.get('location')).searchParams.get('code');
+  const tok = await (await fetch(`${baseUrl}/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'authorization_code', client_id: dcr.client_id, code, redirect_uri: redirectUri, code_verifier: ver }),
+  })).json();
+
+  const mcpCall = async (name, args, id) => {
+    const res = await fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tok.access_token}`,
+        'Content-Type': 'application/json',
+        'mcp-protocol-version': '2026-07-28',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: {
+          name,
+          arguments: args,
+          _meta: { 'openai/session': 's-vis', windowId: 'w-vis', 'io.modelcontextprotocol/protocolVersion': '2026-07-28' },
+        },
+      }),
+    });
+    return res.json();
+  };
+
+  const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const dataUri = `data:image/png;base64,${pngB64}`;
+
+  // 2. User sends image_url in chat/completions -> claim_work returns MCP image block
+  const turn1Promise = fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${config.API_KEY}`,
+      'Content-Type': 'application/json',
+      'X-Session-Id': 'vis-sess-1',
+    },
+    body: JSON.stringify({
+      model: 'gpt-6.3-astra-low',
+      tools: [{ type: 'function', function: { name: 'read_file', parameters: { type: 'object' } } }],
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Inspect this logo' },
+            { type: 'image_url', image_url: { url: dataUri } },
+          ],
+        },
+      ],
+    }),
+  });
+
+  await new Promise((r) => setTimeout(r, 30));
+  const listRes = await mcpCall('list_work', {}, 10);
+  const taskId = listRes.result.structuredContent.items[0].taskId;
+  const claimRes = await mcpCall('claim_work', { taskId }, 11);
+
+  const claimImgBlock = claimRes.result.content.find((c) => c.type === 'image');
+  assert.ok(claimImgBlock, 'Expected MCP image block in claim_work response');
+  assert.equal(claimImgBlock.mimeType, 'image/png');
+  assert.equal(claimImgBlock.data, pngB64);
+  assert.equal(claimRes.result.structuredContent._mcpImages, undefined);
+
+  // 3. Tool receipt carries an image (e.g. client read_file("logo.png")) -> invoke_client_tool returns MCP image block
+  const invokePromise = mcpCall('invoke_client_tool', {
+    taskId,
+    requestId: 'req-img-1',
+    name: 'read_file',
+    args: { path: 'logo.png' },
+  }, 12);
+
+  const turn1Json = await (await turn1Promise).json();
+  const callId = turn1Json.choices[0].message.tool_calls[0].id;
+
+  const turn2Promise = fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${config.API_KEY}`,
+      'Content-Type': 'application/json',
+      'X-Session-Id': 'vis-sess-1',
+    },
+    body: JSON.stringify({
+      model: 'gpt-6.3-astra-low',
+      messages: [
+        { role: 'user', content: 'Inspect this logo' },
+        { role: 'assistant', content: '', tool_calls: turn1Json.choices[0].message.tool_calls },
+        {
+          role: 'tool',
+          tool_call_id: callId,
+          content: [
+            { type: 'text', text: 'Loaded logo.png' },
+            { type: 'image_url', image_url: { url: dataUri } },
+          ],
+        },
+      ],
+    }),
+  });
+
+  const invokeRes = await invokePromise;
+  const toolImgBlock = invokeRes.result.content.find((c) => c.type === 'image');
+  assert.ok(toolImgBlock, 'Expected MCP image block in invoke_client_tool receipt');
+  assert.equal(toolImgBlock.mimeType, 'image/png');
+  assert.equal(toolImgBlock.data, pngB64);
+
+  await mcpCall('deliver_work', { taskId, text: 'I can see the PNG logo clearly.' }, 13);
+  const turn2Json = await (await turn2Promise).json();
+  assert.equal(turn2Json.choices[0].message.content, 'I can see the PNG logo clearly.');
+});

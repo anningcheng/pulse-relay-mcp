@@ -3,6 +3,7 @@ import { encode } from 'gpt-tokenizer/encoding/o200k_base';
 import { parseWarmPoolTargets } from './config.js';
 import { resolveModelRoute } from './models.js';
 import { createTelemetry } from './telemetry.js';
+import { collectTurnImages, extractRichContentAndImages, stripImagesFromMessages } from './media.js';
 
 const DEFAULT_CONFIG = {
   TURN_TIMEOUT_MS: 600_000,
@@ -209,16 +210,19 @@ function extractToolReceipts(messages) {
     if (!msg || typeof msg !== 'object') continue;
     if (msg.role === 'tool' && typeof msg.tool_call_id === 'string' && msg.tool_call_id) {
       let content = '';
+      let images = Array.isArray(msg.images) ? [...msg.images] : [];
       if (typeof msg.content === 'string') {
         content = msg.content;
       } else if (Array.isArray(msg.content)) {
-        content = msg.content
-          .map((part) => (typeof part === 'string' ? part : part?.text ?? JSON.stringify(part)))
-          .join('\n');
+        const extracted = extractRichContentAndImages(msg.content);
+        content = extracted.text;
+        if (extracted.images.length > 0) {
+          images = images.concat(extracted.images);
+        }
       } else if (msg.content != null) {
         content = JSON.stringify(msg.content);
       }
-      receipts.set(msg.tool_call_id, content);
+      receipts.set(msg.tool_call_id, { text: content, images });
     }
   }
   return receipts;
@@ -601,14 +605,16 @@ export class PulseScheduler {
       agentName: task.agentName,
     });
 
+    const turnImages = collectTurnImages(task.messages);
     return {
       action: 'execute',
       taskId: task.taskId,
-      messages: task.messages,
+      messages: stripImagesFromMessages(task.messages),
       localTools: task.tools,
       toolChoice: task.toolChoice,
       stream: task.stream,
       instruction: buildInstruction(task),
+      ...(turnImages.length > 0 ? { _mcpImages: turnImages } : {}),
     };
   }
 
@@ -996,8 +1002,12 @@ export class PulseScheduler {
 
         const touchedBatches = new Set();
         for (const [callId, callRecord] of matchingRecords) {
+          const receipt = receipts.get(callId);
           callRecord.state = 'completed';
-          callRecord.result = receipts.get(callId);
+          callRecord.result = typeof receipt === 'object' && receipt !== null ? receipt.text : receipt;
+          callRecord.images = typeof receipt === 'object' && receipt !== null && Array.isArray(receipt.images)
+            ? receipt.images
+            : [];
           for (const w of callRecord.waiters.splice(0)) {
             w.finish();
           }
@@ -1430,13 +1440,15 @@ export class PulseScheduler {
 
     if (task.status === 'claimed' || task.status === 'waiting_tool') {
       if (task.workerHash === id.workerHash) {
+        const turnImages = collectTurnImages(task.messages);
         return {
           taskId: task.taskId,
-          messages: task.messages,
+          messages: stripImagesFromMessages(task.messages),
           localTools: task.tools,
           toolChoice: task.toolChoice,
           stream: task.stream,
           instruction: buildInstruction(task),
+          ...(turnImages.length > 0 ? { _mcpImages: turnImages } : {}),
         };
       }
       throw makeError(`Task ${taskId} is already claimed by another worker`, 409);
@@ -1482,12 +1494,20 @@ export class PulseScheduler {
       toolChoice: payload.toolChoice,
       stream: payload.stream,
       instruction: payload.instruction,
+      ...(payload._mcpImages ? { _mcpImages: payload._mcpImages } : {}),
     };
   }
 
   #waitForToolCall(callRecord, timeoutMs, signal = null) {
+    const buildCompleted = () => ({
+      state: 'completed',
+      callId: callRecord.callId,
+      result: callRecord.result,
+      ...(Array.isArray(callRecord.images) && callRecord.images.length > 0 ? { _mcpImages: callRecord.images } : {}),
+    });
+
     if (callRecord.state === 'completed') {
-      return Promise.resolve({ state: 'completed', callId: callRecord.callId, result: callRecord.result });
+      return Promise.resolve(buildCompleted());
     }
     if (callRecord.state === 'aborted') {
       return Promise.resolve({ state: 'aborted', callId: callRecord.callId, error: callRecord.error || 'Task aborted' });
@@ -1506,7 +1526,7 @@ export class PulseScheduler {
           const idx = callRecord.waiters.indexOf(waiter);
           if (idx >= 0) callRecord.waiters.splice(idx, 1);
           if (callRecord.state === 'completed') {
-            resolve({ state: 'completed', callId: callRecord.callId, result: callRecord.result });
+            resolve(buildCompleted());
           } else if (callRecord.state === 'aborted') {
             resolve({ state: 'aborted', callId: callRecord.callId, error: callRecord.error || 'Task aborted' });
           } else {
@@ -1540,6 +1560,12 @@ export class PulseScheduler {
     }
     const totalCount = batch.callRecords.length;
     if (completedCount === totalCount) {
+      const batchImages = [];
+      for (const cr of batch.callRecords) {
+        if (Array.isArray(cr.images) && cr.images.length > 0) {
+          batchImages.push(...cr.images);
+        }
+      }
       return {
         done: true,
         payload: {
@@ -1551,6 +1577,7 @@ export class PulseScheduler {
             name: cr.name,
             result: cr.result,
           })),
+          ...(batchImages.length > 0 ? { _mcpImages: batchImages } : {}),
         },
       };
     }

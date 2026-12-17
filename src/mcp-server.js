@@ -216,14 +216,30 @@ function extractWorkerIdentity(extra) {
 }
 
 function okToolResult(payload) {
+  let cleanPayload = payload;
+  const imageBlocks = [];
+  if (payload && typeof payload === 'object' && Array.isArray(payload._mcpImages) && payload._mcpImages.length > 0) {
+    const { _mcpImages, ...rest } = payload;
+    cleanPayload = rest;
+    for (const img of _mcpImages) {
+      if (img && typeof img.data === 'string' && typeof img.mimeType === 'string') {
+        imageBlocks.push({
+          type: 'image',
+          data: img.data,
+          mimeType: img.mimeType,
+        });
+      }
+    }
+  }
   return {
     content: [
       {
         type: 'text',
-        text: JSON.stringify(payload),
+        text: JSON.stringify(cleanPayload),
       },
+      ...imageBlocks,
     ],
-    structuredContent: payload,
+    structuredContent: cleanPayload,
   };
 }
 

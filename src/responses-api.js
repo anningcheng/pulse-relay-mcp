@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { resolveModelRoute } from './models.js';
+import { extractRichContentAndImages } from './media.js';
 
 const SSE_KEEPALIVE_MS = 10_000;
 const WS_PING_INTERVAL_MS = 20_000;
@@ -116,14 +117,24 @@ function translateResponsesInput(instructions, input) {
 
     if (item.type === 'function_call_output') {
       const callId = item.call_id || item.id || '';
-      const outputText = typeof item.output === 'string'
-        ? item.output
-        : JSON.stringify(item.output ?? '');
-      messages.push({
+      let outputText = '';
+      let images = [];
+      if (typeof item.output === 'string') {
+        outputText = item.output;
+      } else if (Array.isArray(item.output)) {
+        const extracted = extractRichContentAndImages(item.output);
+        outputText = extracted.text;
+        images = extracted.images;
+      } else {
+        outputText = JSON.stringify(item.output ?? '');
+      }
+      const toolMsg = {
         role: 'tool',
         tool_call_id: callId,
         content: outputText,
-      });
+      };
+      if (images.length > 0) toolMsg.images = images;
+      messages.push(toolMsg);
       continue;
     }
 
@@ -134,18 +145,24 @@ function translateResponsesInput(instructions, input) {
     if (item.type === 'message' || typeof item.role === 'string') {
       const rawRole = item.role || 'user';
       const role = rawRole === 'developer' ? 'system' : rawRole;
-      messages.push({
+      const { text, images } = extractRichContentAndImages(item.content);
+      const msg = {
         role,
-        content: extractRichText(item.content),
-      });
+        content: text,
+      };
+      if (images.length > 0) msg.images = images;
+      messages.push(msg);
       continue;
     }
 
     if (item.content !== undefined || item.text !== undefined) {
-      messages.push({
+      const { text, images } = extractRichContentAndImages(item.content ?? item.text);
+      const msg = {
         role: 'user',
-        content: extractRichText(item.content ?? item.text),
-      });
+        content: text,
+      };
+      if (images.length > 0) msg.images = images;
+      messages.push(msg);
     }
   }
 
