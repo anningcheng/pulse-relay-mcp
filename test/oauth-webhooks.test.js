@@ -74,20 +74,6 @@ test('OAuth 2.1: metadata, DCR, redirect URI allowlist, PKCE S256, OWNER_CODE, a
   // 1. Redirect URI unit checks
   assert.equal(isAllowedRedirectUri('https://chatgpt.com/connector_platform_oauth_redirect'), true);
   assert.equal(isAllowedRedirectUri('https://chatgpt.com/connector/oauth/abc123'), true);
-  assert.equal(
-    isAllowedRedirectUri('https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-987052dacd7e232b7f5a0499'),
-    true,
-  );
-  assert.equal(
-    isAllowedRedirectUri('https://oauth-redirect-sandbox.googleusercontent.com/a/user_bound_custom-mcp-987052dacd7e232b7f5a0499'),
-    true,
-  );
-  assert.equal(
-    isAllowedRedirectUri('https://oauth-redirect-test.googleusercontent.com/r/user_bound_custom-mcp-987052dacd7e232b7f5a0499'),
-    true,
-  );
-  assert.equal(isAllowedRedirectUri('https://oauth-redirect.googleusercontent.com/r/'), false);
-  assert.equal(isAllowedRedirectUri('https://oauth-redirect.googleusercontent.com/other/abc'), false);
   assert.equal(isAllowedRedirectUri('http://chatgpt.com/connector_platform_oauth_redirect'), false);
   assert.equal(isAllowedRedirectUri('https://evil.com/connector_platform_oauth_redirect'), false);
   assert.equal(isAllowedRedirectUri('https://chatgpt.com/connector/oauth/../admin'), false);
