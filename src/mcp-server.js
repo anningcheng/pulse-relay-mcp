@@ -620,6 +620,15 @@ export function createMcpHandler(scheduler, webhooks) {
               if (message.result && typeof message.result === 'object') {
                 message.result.resultType = 'complete';
               }
+              if (body.method === 'events/subscribe' || body.method === 'events/unsubscribe') {
+                console.log('[pulse-sub-debug]', JSON.stringify({
+                  method: body.method,
+                  outcome: message.error ? 'error' : 'result',
+                  errorCode: message.error?.code,
+                  hasSubscriptionId: Boolean(message.result?.subscriptionId),
+                  unsubscribed: message.result?.unsubscribed,
+                }));
+              }
               res.status(200).json(message);
             }
           },
