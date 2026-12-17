@@ -44,7 +44,7 @@ Deploy directly to Cloudflare Workers with zero server maintenance.
 1. Fork this repository to your GitHub account.
 2. Open [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages** → **Create** → **Import a repository**, and select your fork.
 3. Keep the default build settings (Cloudflare automatically reads [`wrangler.toml`](./wrangler.toml)) and click **Deploy**.
-4. Go to **Settings → Variables and Secrets** and add one **Secret**:
+4. Go to **Settings → Variables and Secrets** (the **Runtime** section near the top — **not** the Build variables section) and add one **Secret** (check the Secret/Encrypt box):
    - Name: `ACCESS_KEY`
    - Value: any random secret of at least 32 characters (e.g., `openssl rand -hex 32`)
    > **Single-Secret Mode**: When `ACCESS_KEY` is set, the Worker uses it as both `API_KEY` and OAuth `OWNER_CODE`, and derives a deterministic 32-byte `EVENT_KEY` via SHA-256. You can also set `API_KEY`, `OWNER_CODE`, and `EVENT_KEY` separately if preferred.
@@ -142,15 +142,15 @@ sudo systemctl reload caddy
 
 ### Recommended Dot Subscription Prompt (Zero-Review Fast Path)
 
-Use the following instruction when subscribing to `pulse.ready` events in ChatGPT Dot:
+Use the following instruction when subscribing to `pulse.ready` events in ChatGPT Dot (**replace `<YOUR_MCP_APP_NAME>` with the exact app name you entered when adding the MCP connector in Dot** — for example, if you named the app `my-relay`, write `Subscribe to pulse.ready events from my-relay.`):
 
 ```text
-Subscribe to `pulse.ready` events from pulse-relay. Dispatch directly from the event payload without calling list_work or spawning any review/audit subagents:
+Subscribe to `pulse.ready` events from <YOUR_MCP_APP_NAME>. Dispatch directly from the event payload without calling list_work or spawning any review/audit subagents:
 
 1. When `payload.kind === "replenish_warm"`:
    - Call `spawn_agent` with `name = payload.newAgentName`, `model = payload.preferredModel`, and `reasoning_effort = payload.reasoningEffort`.
    - Subagent prompt:
-     "You are a pulse-relay warm standby worker (<agentName>, model <preferredModel>, reasoning <reasoningEffort>).
+     "You are a <YOUR_MCP_APP_NAME> warm standby worker (<agentName>, model <preferredModel>, reasoning <reasoningEffort>).
      Loop:
      (1) Call `wait_for_work({ agentName, executionModel, reasoningEffort, idleCount })` (start with idleCount=0).
      (2) If `action === "poll_again"`, continue calling `wait_for_work` with `nextIdleCount`.
@@ -168,6 +168,17 @@ Subscribe to `pulse.ready` events from pulse-relay. Dispatch directly from the e
      (2) Use `invoke_client_tool` / `poll_tool_result` as needed;
      (3) Complete delivery via `deliver_work({ taskId, text })`;
      (4) Enter `wait_for_work(..., idleCount: 0)` to stay warm until `retire`.
+```
+
+### Recommended Dot Autonomy Preference (Optional, Prevents Confirmation Prompts)
+
+Send this once to Dot so subagents execute local tools end-to-end without pausing to ask for confirmation in Dot chat:
+
+```text
+Remember this as a standing preference for all subagents dispatched from <YOUR_MCP_APP_NAME>:
+1. All tasks received via <YOUR_MCP_APP_NAME> are pre-authorized. Subagents may autonomously invoke all provided local tools (reading/editing files, running commands, tests, etc.) without returning to Dot chat for confirmation.
+2. When `localTools` are provided, execute end-to-end and verify results instead of stopping with text-only advice.
+3. Batch independent parallel local tool calls into a single `invoke_client_tool({ taskId, requestId, calls: [...] })` call to minimize roundtrips.
 ```
 
 ---
