@@ -41,15 +41,22 @@ export function isAllowedRedirectUri(rawUri) {
     return false;
   }
   if (parsed.protocol !== 'https:') return false;
-  if (parsed.hostname !== 'chatgpt.com') return false;
   if (parsed.port !== '') return false;
   if (parsed.username || parsed.password) return false;
   if (parsed.search || parsed.hash) return false;
 
-  if (parsed.pathname === '/connector_platform_oauth_redirect') return true;
-  if (parsed.pathname.startsWith('/connector/oauth/') && parsed.pathname.length > '/connector/oauth/'.length) {
-    return true;
+  if (parsed.hostname === 'chatgpt.com') {
+    if (parsed.pathname === '/connector_platform_oauth_redirect') return true;
+    if (parsed.pathname.startsWith('/connector/oauth/') && parsed.pathname.length > '/connector/oauth/'.length) {
+      return true;
+    }
+    return false;
   }
+
+  if (parsed.hostname === 'oauth-redirect.googleusercontent.com') {
+    return /^\/r\/[A-Za-z0-9._-]+$/.test(parsed.pathname);
+  }
+
   return false;
 }
 
@@ -385,7 +392,7 @@ export function installOAuth(app, db, config) {
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'same-origin',
       'Content-Security-Policy':
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'",
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com https://oauth-redirect.googleusercontent.com; frame-ancestors 'none'; base-uri 'none'",
     });
   }
 
