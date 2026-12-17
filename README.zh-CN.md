@@ -142,7 +142,7 @@ sudo systemctl reload caddy
 
 ### Dot 订阅提示词（精简高速版）
 
-在 ChatGPT Dot 中为 `pulse.ready` 事件配置订阅规则时，使用以下提示词（**请务必将 `[你的MCP插件名称]` 替换为你刚才在 Dot 中添加插件时填写的实际名称**）：
+在 ChatGPT Dot 中为 `pulse.ready` 事件配置订阅规则时，使用以下提示词（**请务必将 `[你的MCP插件名称]` 替换为你刚才在 Dot 中添加插件时填写的实际名称**——例如你在 Dot 里把插件命名为 `my-relay`，第一句就改成 `订阅 my-relay 的 pulse.ready 事件`）：
 
 ```text
 订阅 [你的MCP插件名称] 的 `pulse.ready` 事件。收到事件后，直接根据事件 payload 字段调度，不需要额外调用 list_work，也不要创建审查/复核子代理：

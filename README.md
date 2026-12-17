@@ -142,7 +142,7 @@ sudo systemctl reload caddy
 
 ### Recommended Dot Subscription Prompt (Zero-Review Fast Path)
 
-Use the following instruction when subscribing to `pulse.ready` events in ChatGPT Dot (**replace `<YOUR_MCP_APP_NAME>` with the exact app name you entered when adding the MCP connector in Dot**):
+Use the following instruction when subscribing to `pulse.ready` events in ChatGPT Dot (**replace `<YOUR_MCP_APP_NAME>` with the exact app name you entered when adding the MCP connector in Dot** — for example, if you named the app `my-relay`, write `Subscribe to pulse.ready events from my-relay.`):
 
 ```text
 Subscribe to `pulse.ready` events from <YOUR_MCP_APP_NAME>. Dispatch directly from the event payload without calling list_work or spawning any review/audit subagents:
