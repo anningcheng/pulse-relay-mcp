@@ -52,9 +52,10 @@ export function renderConsoleHtml() {
     }
 
     .container {
-      max-width: 1440px;
+      max-width: 1840px;
+      width: 100%;
       margin: 0 auto;
-      padding: 20px 24px 48px;
+      padding: 20px 20px 48px;
     }
 
     /* Header */
@@ -554,14 +555,14 @@ export function renderConsoleHtml() {
       color: var(--text-dim);
       text-transform: uppercase;
       letter-spacing: 0.03em;
-      padding: 9px 14px;
+      padding: 9px 10px;
       border-bottom: 1px solid var(--border-subtle);
       background: rgba(11, 15, 23, 0.35);
       white-space: nowrap;
     }
 
     td {
-      padding: 9px 14px;
+      padding: 9px 10px;
       border-bottom: 1px solid rgba(35, 48, 71, 0.45);
       vertical-align: middle;
       white-space: nowrap;
