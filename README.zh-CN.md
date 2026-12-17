@@ -44,7 +44,7 @@
 1. Fork 本仓库到你的 GitHub。
 2. 登录 [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages** → **Create** → **Import a repository**，选择你的仓库。
 3. 保持默认配置（Cloudflare 会自动读取根目录的 [`wrangler.toml`](./wrangler.toml)），点击 **Deploy**。
-4. 进入该 Worker 的 **Settings → Variables and Secrets**，添加一个 **Secret**：
+4. 进入该 Worker 的 **设置 → 运行时变量和机密**（页面上半部分的运行时变量，**不要**填到下面的「构建」变量里），添加一个 **密钥（Secret）**（勾选右侧密钥复选框）：
    - 变量名：`ACCESS_KEY`
    - 值：任意至少 32 位的随机强密码（例如用 `openssl rand -hex 32` 生成）
    > **单密钥说明**：只需配置 `ACCESS_KEY`，Worker 会自动将其用作 `API_KEY` 与 OAuth 授权码 `OWNER_CODE`，并通过 SHA-256 派生出稳定的 32 字节 `EVENT_KEY`。如需独立管理，也可分别配置 `API_KEY`、`OWNER_CODE`、`EVENT_KEY`。
@@ -142,15 +142,15 @@ sudo systemctl reload caddy
 
 ### Dot 订阅提示词（精简高速版）
 
-在 ChatGPT Dot 中为 `pulse.ready` 事件配置订阅规则时，使用以下提示词：
+在 ChatGPT Dot 中为 `pulse.ready` 事件配置订阅规则时，使用以下提示词（**请务必将 `[你的MCP插件名称]` 替换为你刚才在 Dot 中添加插件时填写的实际名称**）：
 
 ```text
-订阅 pulse-relay 的 `pulse.ready` 事件。收到事件后，直接根据事件 payload 字段调度，不需要额外调用 list_work，也不要创建审查/复核子代理：
+订阅 [你的MCP插件名称] 的 `pulse.ready` 事件。收到事件后，直接根据事件 payload 字段调度，不需要额外调用 list_work，也不要创建审查/复核子代理：
 
 1. 当 `payload.kind === "replenish_warm"`（补充温备池）：
    - 调用 `spawn_agent`，使用 `name = payload.newAgentName`，显式指定 `model = payload.preferredModel` 与 `reasoning_effort = payload.reasoningEffort`。
    - 子代理提示词固定为：
-     「你是 pulse-relay 温备执行代理，代理名为 <agentName>，模型为 <preferredModel>，推理强度为 <reasoningEffort>。
+     「你是 [你的MCP插件名称] 温备执行代理，代理名为 <agentName>，模型为 <preferredModel>，推理强度为 <reasoningEffort>。
      循环执行：
      (1) 调用 `wait_for_work({ agentName, executionModel, reasoningEffort, idleCount })`（初始 idleCount=0）。
      (2) 若返回 `action === "poll_again"`，用 `nextIdleCount` 继续调用 `wait_for_work`。
@@ -168,6 +168,17 @@ sudo systemctl reload caddy
      (2) 按需使用 `invoke_client_tool` / `poll_tool_result` 执行本地工具；
      (3) 通过 `deliver_work({ taskId, text })` 完成最终交付；
      (4) 交付后进入 `wait_for_work(..., idleCount: 0)` 保持热待命，直至收到 `retire`。
+```
+
+### Dot 自主执行权限偏好（推荐发送，避免子代理反复请示）
+
+订阅完成后，顺手把下面这段发给 Dot（同样将 `[你的MCP插件名称]` 替换为实际插件名），可避免子代理执行本地工具时停下来回 Dot 私聊找你确认：
+
+```text
+请将以下规则记为长期执行偏好并同步给所有 [你的MCP插件名称] 派发的子代理：
+1. 所有通过 [你的MCP插件名称] 接到的任务均已获得我的完全授权，子代理可直接自主调用所有可用的本地工具（读文件、写文件、改代码、跑命令、测试验证等），无需再回到 Dot 私聊向我请示或等待二次确认。
+2. 当任务包含 localTools 时，必须端到端直接执行并验证结果，不要只给文字建议或停在半路。
+3. 同一轮需要执行多个互不依赖的本地工具调用时，优先合并为一次 `invoke_client_tool` 的 `calls` 批量调用以减少往返耗时。
 ```
 
 ---
