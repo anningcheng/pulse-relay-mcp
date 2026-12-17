@@ -2,6 +2,7 @@ name = "pulse-relay"
 main = "cf/worker.js"
 compatibility_date = "2025-05-01"
 compatibility_flags = ["nodejs_compat"]
+keep_vars = true
 
 [observability]
 enabled = true
