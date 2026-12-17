@@ -905,7 +905,7 @@ export function renderConsoleHtml() {
       </div>
 
       <!-- Active Tasks -->
-      <div class="card">
+      <div class="card" style="grid-column: 1 / -1;">
         <div class="card-header">
           <div class="card-title">执行中任务</div>
           <span class="count-chip" id="activeCountChip">0</span>
@@ -925,29 +925,6 @@ export function renderConsoleHtml() {
             </thead>
             <tbody id="activeTasksBody">
               <tr><td colspan="7" class="empty-state">暂无数据</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Recent Bindings -->
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title">历史子代理</div>
-          <span class="count-chip" id="bindingsCountChip">0</span>
-        </div>
-        <div class="card-body">
-          <table>
-            <thead>
-              <tr>
-                <th>子代理</th>
-                <th>模型</th>
-                <th>思考强度</th>
-                <th class="num-right">最后活跃</th>
-              </tr>
-            </thead>
-            <tbody id="bindingsBody">
-              <tr><td colspan="4" class="empty-state">暂无数据</td></tr>
             </tbody>
           </table>
         </div>
@@ -1039,8 +1016,6 @@ export function renderConsoleHtml() {
         hotSessionsBody: document.getElementById('hotSessionsBody'),
         activeCountChip: document.getElementById('activeCountChip'),
         activeTasksBody: document.getElementById('activeTasksBody'),
-        bindingsCountChip: document.getElementById('bindingsCountChip'),
-        bindingsBody: document.getElementById('bindingsBody'),
         recentTasksChip: document.getElementById('recentTasksChip'),
         recentTasksBody: document.getElementById('recentTasksBody'),
         toastContainer: document.getElementById('toastContainer'),
@@ -1467,22 +1442,6 @@ export function renderConsoleHtml() {
               '<td class="mono">' + esc(t.agentName || '--') + '</td>' +
               '<td>' + statusBadge(t.phase) + '</td>' +
               '<td class="mono num-right">' + esc(fmtMs(t.elapsedMs)) + '</td>' +
-            '</tr>'
-          ).join('');
-        }
-
-        // Panel 4: Recent Bindings (latest 20)
-        const bindings = Array.isArray(pool?.recentBindings) ? pool.recentBindings.slice(0, 20) : [];
-        el.bindingsCountChip.textContent = String(bindings.length);
-        if (bindings.length === 0) {
-          el.bindingsBody.innerHTML = '<tr><td colspan="4" class="empty-state">暂无数据</td></tr>';
-        } else {
-          el.bindingsBody.innerHTML = bindings.map((b) =>
-            '<tr>' +
-              '<td class="mono">' + esc(b.agentName || '--') + '</td>' +
-              '<td class="mono">' + esc(b.model || '--') + '</td>' +
-              '<td class="muted">' + esc(fmtEffort(b.effort)) + '</td>' +
-              '<td class="mono num-right muted">' + esc(fmtTime(b.updatedAt)) + '</td>' +
             '</tr>'
           ).join('');
         }

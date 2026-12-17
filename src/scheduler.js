@@ -1139,6 +1139,7 @@ export class PulseScheduler {
       turnTimer: null,
       httpWaiter: null,
       accumulatedText: '',
+      liveToolCompletionTokens: 0,
       seenPartials: new Set(),
       toolCallsCount: 0,
       toolRequestsByRequestId: new Map(),
@@ -1152,6 +1153,7 @@ export class PulseScheduler {
       const oldestKey = this.sessionLabels.keys().next().value;
       if (oldestKey !== undefined) this.sessionLabels.delete(oldestKey);
     }
+    const initialPromptTokens = estimatePromptTokens(messages, task.tools);
     this.telemetry.startTask({
       taskId,
       sessionId: resolvedSessionId,
@@ -1160,6 +1162,8 @@ export class PulseScheduler {
       effort: route.reasoningEffort,
       mode: 'cold_webhook',
       status: 'pending',
+      promptTokens: initialPromptTokens,
+      completionTokens: 0,
     });
 
     const responsePromise = this.#attachHttpWaiter(task, { onDelta, signal });
@@ -1756,6 +1760,11 @@ export class PulseScheduler {
 
       this.telemetry.mark(task.taskId, 'firstChunkAt');
 
+      task.liveToolCompletionTokens += estimateCompletionTokens('', toolCalls);
+      this.telemetry.mark(task.taskId, null, {
+        completionTokens: task.liveToolCompletionTokens + estimateCompletionTokens(task.accumulatedText, null),
+      });
+
       const httpWaiter = task.httpWaiter;
       task.httpWaiter = null;
       if (httpWaiter) {
@@ -1824,7 +1833,10 @@ export class PulseScheduler {
       },
     ];
 
-    this.telemetry.mark(task.taskId, 'firstChunkAt');
+    task.liveToolCompletionTokens += estimateCompletionTokens('', toolCalls);
+    this.telemetry.mark(task.taskId, 'firstChunkAt', {
+      completionTokens: task.liveToolCompletionTokens + estimateCompletionTokens(task.accumulatedText, null),
+    });
 
     const httpWaiter = task.httpWaiter;
     task.httpWaiter = null;
@@ -1922,6 +1934,9 @@ export class PulseScheduler {
         return { delivered: true, partial, reasoning: true };
       }
       task.accumulatedText += chunk;
+      this.telemetry.mark(task.taskId, null, {
+        completionTokens: task.liveToolCompletionTokens + estimateCompletionTokens(task.accumulatedText, null),
+      });
       if (chunk && task.httpWaiter?.onDelta) {
         try {
           task.httpWaiter.onDelta(chunk);
@@ -1970,7 +1985,7 @@ export class PulseScheduler {
     this.telemetry.mark(task.taskId, 'completedAt', {
       status: 'completed',
       promptTokens,
-      completionTokens,
+      completionTokens: task.liveToolCompletionTokens + completionTokens,
     });
 
     task.status = 'completed';

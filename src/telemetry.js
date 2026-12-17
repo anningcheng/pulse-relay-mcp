@@ -52,9 +52,13 @@ function computeDurations(entry) {
       ? Math.max(0, entry.completedAt - entry.enqueuedAt)
       : null;
 
+  const endTs =
+    entry.completedAt != null
+      ? entry.completedAt
+      : (!TERMINAL_STATUSES.has(entry.status) ? Date.now() : null);
   const execMs =
-    entry.completedAt != null && (entry.claimedAt != null || entry.enqueuedAt != null)
-      ? Math.max(1, entry.completedAt - (entry.claimedAt ?? entry.enqueuedAt))
+    endTs != null && (entry.claimedAt != null || entry.enqueuedAt != null)
+      ? Math.max(1, endTs - (entry.claimedAt ?? entry.enqueuedAt))
       : null;
   const avgTokensPerSec =
     typeof entry.completionTokens === 'number' && entry.completionTokens > 0 && execMs != null
