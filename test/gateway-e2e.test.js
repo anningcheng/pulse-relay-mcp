@@ -683,11 +683,20 @@ test('Headerless chat: concurrent Turn 1 get distinct ephemeral ids; Turn 2 reso
       body: JSON.stringify({ model: 'gpt-6.3-astra-low', messages }),
     }).then((r) => r.json());
 
+  const waitForWorkCount = async (expected) => {
+    const deadline = Date.now() + 1500;
+    while (Date.now() < deadline) {
+      const list = scheduler.listWork();
+      if (list.length >= expected) return list;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    return scheduler.listWork();
+  };
+
   const u1 = { role: 'user', content: 'remember 520' };
   const pa = post([u1]);
   const pb = post([u1]);
-  await new Promise((r) => setTimeout(r, 100));
-  const work = scheduler.listWork();
+  const work = await waitForWorkCount(2);
   assert.equal(work.length, 2);
   const sids = work.map((w) => scheduler.tasks.get(w.taskId).sessionId);
   assert.notEqual(sids[0], sids[1]);
@@ -700,8 +709,7 @@ test('Headerless chat: concurrent Turn 1 get distinct ephemeral ids; Turn 2 reso
   await Promise.all([pa, pb]);
 
   const p2 = post([u1, { role: 'assistant', content: 'OK-520' }, { role: 'user', content: 'what code?' }]);
-  await new Promise((r) => setTimeout(r, 100));
-  const [w2] = scheduler.listWork();
+  const [w2] = await waitForWorkCount(1);
   assert.ok(w2);
   assert.ok(sids.includes(scheduler.tasks.get(w2.taskId).sessionId));
   const wid2 = { openaiSession: 's9', windowId: 'w9' };

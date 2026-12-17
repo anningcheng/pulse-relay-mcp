@@ -1455,9 +1455,10 @@ test('Implicit session: Turn 1 never matches, Turn 2 resolves to Turn 1 sessionI
   const turn2 = [u1, { role: 'assistant', content: 'OK-520' }, { role: 'user', content: 'what?' }];
   assert.equal(scheduler.resolveImplicitSessionId(turn2, 'm'), 'ephemeral_abc');
   assert.equal(scheduler.resolveImplicitSessionId(turn2, 'other'), null);
-  // Not Turn 1 -> must not remember
-  scheduler.rememberImplicitSession(turn2, 'x', 'ephemeral_zzz', 'm');
-  assert.equal(scheduler.implicitSessions.size, 1);
+  // Existing root fingerprint is preserved while Turn 2 pair is also remembered for compaction resilience
+  scheduler.rememberImplicitSession(turn2, 'x', 'ephemeral_abc', 'm');
+  assert.equal(scheduler.resolveImplicitSessionId(turn2, 'm'), 'ephemeral_abc');
+  assert.equal(scheduler.implicitSessions.size, 2);
 });
 
 test('Batched invokeClientTool: 3 parallel calls complete in 1 roundtrip, validates names/prefix & MAX_TOOL_CALLS, default TOOL_SHORT_WAIT_MS=25000', async (t) => {
@@ -2061,4 +2062,53 @@ test('New user message on same session immediately supersedes abandoned waiting_
   const turn2Res = await turn2Promise;
   assert.equal(turn2Res.ok, true);
   assert.equal(turn2Res.content, 'Recovered!');
+});
+
+test('Implicit session self-heals after server restart and survives history compaction', async (t) => {
+  const { scheduler } = makeScheduler(t);
+  const model = 'gpt-6.3-astra-medium';
+
+  // Simulate server restart: Turn 3 arrives with existing Turn 1 + Turn 2 history,
+  // but implicitSessions is empty so Turn 3 misses once and gets a new ephemeral id.
+  const turn3Messages = [
+    { role: 'user', content: 'Build a 3D grid editor' },
+    { role: 'assistant', content: 'Sure, created index.html with 3D grid.' },
+    { role: 'user', content: 'Add a guide button' },
+    { role: 'assistant', content: 'Added guide button modal.' },
+    { role: 'user', content: 'Move tooltip next to controls' },
+  ];
+  assert.equal(scheduler.resolveImplicitSessionId(turn3Messages, model), null);
+
+  // After Turn 3 completes, scheduler re-learns BOTH root pair and Turn 3 pair.
+  scheduler.rememberImplicitSession(
+    turn3Messages,
+    'Moved tooltip next to the layout controls.',
+    'ephemeral_after_restart',
+    model,
+  );
+
+  // Turn 4 with intact history immediately hits via root pair -> self-healed!
+  const turn4Messages = [
+    ...turn3Messages,
+    { role: 'assistant', content: 'Moved tooltip next to the layout controls.' },
+    { role: 'user', content: 'Add default STEP model dropdown' },
+  ];
+  assert.equal(
+    scheduler.resolveImplicitSessionId(turn4Messages, model),
+    'ephemeral_after_restart',
+  );
+
+  // Turn 4 after client history compaction (Turn 1 replaced by summary, Turn 3 kept)
+  // STILL resolves to the same session via the last completed (user, assistant) pair!
+  const compactedTurn4 = [
+    { role: 'user', content: '[Compacted summary of turns 1-2]' },
+    { role: 'assistant', content: 'Understood, continuing from summary.' },
+    { role: 'user', content: 'Move tooltip next to controls' },
+    { role: 'assistant', content: 'Moved tooltip next to the layout controls.' },
+    { role: 'user', content: 'Add default STEP model dropdown' },
+  ];
+  assert.equal(
+    scheduler.resolveImplicitSessionId(compactedTurn4, model),
+    'ephemeral_after_restart',
+  );
 });

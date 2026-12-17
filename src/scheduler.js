@@ -2043,26 +2043,92 @@ export class PulseScheduler {
         if (assistant) break;
       }
     }
-    return { user: textOf(messages[ui]), assistant, hasAssistant };
+
+    // Most recent non-empty user message (for remembering the turn that just completed)
+    let lastUser = '';
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === 'user') {
+        const t = textOf(messages[i]);
+        if (t) {
+          lastUser = t;
+          break;
+        }
+      }
+    }
+
+    // Most recent completed (user, assistant) pair already in messages (survives history compaction)
+    let prevUser = '';
+    let prevAssistant = '';
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === 'assistant') {
+        const aText = textOf(messages[i]);
+        if (!aText) continue;
+        for (let j = i - 1; j >= 0; j -= 1) {
+          if (messages[j]?.role === 'user') {
+            const uText = textOf(messages[j]);
+            if (uText) {
+              prevUser = uText;
+              prevAssistant = aText;
+              break;
+            }
+          }
+        }
+        if (prevUser && prevAssistant) break;
+      }
+    }
+
+    return {
+      user: textOf(messages[ui]),
+      assistant,
+      hasAssistant,
+      lastUser,
+      prevUser,
+      prevAssistant,
+    };
   }
 
-  resolveImplicitSessionId(messages, model) {
-    const p = this.#implicitParts(messages);
-    if (!p || !p.assistant) return null;
-    const fp = sha256(JSON.stringify([model, p.user, p.assistant]));
-    return this.implicitSessions.get(fp) ?? null;
-  }
-
-  rememberImplicitSession(messages, assistantText, sessionId, model) {
-    const p = this.#implicitParts(messages);
-    if (!p || p.assistant || !sessionId) return;
-    const text = typeof assistantText === 'string' ? assistantText.trim() : '';
-    if (!text) return;
-    const fp = sha256(JSON.stringify([model, p.user, text]));
+  #storeImplicitFingerprint(fp, sessionId) {
     this.implicitSessions.delete(fp);
     this.implicitSessions.set(fp, sessionId);
     while (this.implicitSessions.size > 2000) {
       this.implicitSessions.delete(this.implicitSessions.keys().next().value);
+    }
+  }
+
+  resolveImplicitSessionId(messages, model) {
+    const p = this.#implicitParts(messages);
+    if (!p) return null;
+    if (p.user && p.assistant) {
+      const rootFp = sha256(JSON.stringify([model, p.user, p.assistant]));
+      const hit = this.implicitSessions.get(rootFp);
+      if (hit) return hit;
+    }
+    if (p.prevUser && p.prevAssistant) {
+      const prevFp = sha256(JSON.stringify([model, p.prevUser, p.prevAssistant]));
+      const hit = this.implicitSessions.get(prevFp);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  rememberImplicitSession(messages, assistantText, sessionId, model) {
+    const p = this.#implicitParts(messages);
+    if (!p || !sessionId) return;
+    const text = typeof assistantText === 'string' ? assistantText.trim() : '';
+
+    // 1. Bind the conversation root pair if not already mapped (self-heals after server restart or compaction)
+    if (p.user && p.assistant) {
+      const rootFp = sha256(JSON.stringify([model, p.user, p.assistant]));
+      if (!this.implicitSessions.has(rootFp) || this.implicitSessions.get(rootFp) === sessionId) {
+        this.#storeImplicitFingerprint(rootFp, sessionId);
+      }
+    } else if (p.user && text) {
+      this.#storeImplicitFingerprint(sha256(JSON.stringify([model, p.user, text])), sessionId);
+    }
+
+    // 2. Also bind the turn that just completed so compaction of earlier messages still matches
+    if (p.lastUser && text) {
+      this.#storeImplicitFingerprint(sha256(JSON.stringify([model, p.lastUser, text])), sessionId);
     }
   }
 
