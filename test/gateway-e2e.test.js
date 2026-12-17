@@ -116,7 +116,7 @@ function parseToolJson(rpcBody) {
   const text = rpcBody.result.content?.[0]?.text ?? '{}';
   return {
     isError: Boolean(rpcBody.result.isError),
-    data: JSON.parse(text),
+    data: rpcBody.result.structuredContent ?? JSON.parse(text),
   };
 }
 

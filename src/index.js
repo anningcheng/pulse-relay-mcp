@@ -11,7 +11,8 @@ const dbPath = process.env.DB_PATH
 
 mkdirSync(path.dirname(dbPath), { recursive: true });
 const db = openDatabase(dbPath);
-const app = createApp(db, config);
+const telemetryPersistPath = path.join(path.dirname(dbPath), 'recent-tasks.json');
+const app = createApp(db, config, { telemetryPersistPath });
 
 const server = app.listen(config.PORT, config.HOST, () => {
   console.log(
@@ -45,6 +46,12 @@ function shutdown(signal) {
     app.scheduler?.close?.();
   } catch (err) {
     console.error('[pulse-relay] error closing scheduler:', err?.message || err);
+  }
+
+  try {
+    app.telemetry?.flush?.();
+  } catch (err) {
+    console.error('[pulse-relay] error flushing telemetry:', err?.message || err);
   }
 
   server.close(() => {

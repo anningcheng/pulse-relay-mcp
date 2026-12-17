@@ -67,7 +67,7 @@ function requiresMcpWriteScope(rpcBody) {
   return false;
 }
 
-export function createApp(db, config) {
+export function createApp(db, config, options = {}) {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -129,7 +129,10 @@ export function createApp(db, config) {
   const requireOAuth = installOAuth(app, db, config);
 
   // Core runtime components
-  const telemetry = createTelemetry();
+  const telemetry = createTelemetry({
+    maxEntries: 50,
+    persistPath: options.telemetryPersistPath || null,
+  });
   const webhooks = createWebhookHub(db, config);
   const scheduler = new PulseScheduler({ db, webhooks, telemetry, config });
   const mcpHandler = createMcpHandler(scheduler, webhooks);

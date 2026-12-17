@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 const PHASE_MAP = {
   enqueued: 'enqueuedAt',
   enqueuedAt: 'enqueuedAt',
@@ -12,6 +15,7 @@ const PHASE_MAP = {
 };
 
 const MODES = ['warm_pool', 'hot_session', 'cold_webhook'];
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'timeout', 'aborted']);
 
 function percentile(sortedValues, p) {
   if (!sortedValues.length) return null;
@@ -62,12 +66,74 @@ function formatEntry(entry) {
   };
 }
 
-export function createTelemetry(maxEntries = 100) {
-  const limit = Math.max(1, Number(maxEntries) || 100);
+export function createTelemetry(maxEntries = 50, options = {}) {
+  const opts = typeof maxEntries === 'object' && maxEntries !== null
+    ? maxEntries
+    : { maxEntries, ...options };
+  const limit = Math.max(1, Number(opts.maxEntries) || 50);
+  const persistPath = typeof opts.persistPath === 'string' && opts.persistPath.trim()
+    ? path.resolve(opts.persistPath.trim())
+    : null;
+
   /** @type {Array<Record<string, any>>} */
   const entries = [];
   /** @type {Map<string, Record<string, any>>} */
   const byId = new Map();
+
+  function loadPersisted() {
+    if (!persistPath) return;
+    try {
+      if (!fs.existsSync(persistPath)) return;
+      const raw = fs.readFileSync(persistPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.entries) ? parsed.entries : []);
+      const sliced = list.slice(-limit);
+      for (const item of sliced) {
+        if (!item || typeof item !== 'object' || !item.taskId) continue;
+        const normalized = {
+          taskId: String(item.taskId),
+          sessionId: item.sessionId ?? null,
+          promptPreview: item.promptPreview ?? null,
+          agentName: item.agentName ?? null,
+          model: item.model ?? null,
+          effort: item.effort ?? null,
+          mode: item.mode ?? 'cold_webhook',
+          status: TERMINAL_STATUSES.has(item.status) ? item.status : 'aborted',
+          error: TERMINAL_STATUSES.has(item.status) ? (item.error ?? null) : (item.error || 'Server restarted'),
+          enqueuedAt: typeof item.enqueuedAt === 'number' ? item.enqueuedAt : Date.now(),
+          dispatchedAt: typeof item.dispatchedAt === 'number' ? item.dispatchedAt : null,
+          claimedAt: typeof item.claimedAt === 'number' ? item.claimedAt : null,
+          firstChunkAt: typeof item.firstChunkAt === 'number' ? item.firstChunkAt : null,
+          completedAt: typeof item.completedAt === 'number' ? item.completedAt : (typeof item.enqueuedAt === 'number' ? item.enqueuedAt : Date.now()),
+        };
+        if (byId.has(normalized.taskId)) continue;
+        entries.push(normalized);
+        byId.set(normalized.taskId, normalized);
+      }
+    } catch (err) {
+      console.error('[telemetry] failed to load persisted history:', err?.message || err);
+    }
+  }
+
+  function persistNow() {
+    if (!persistPath) return;
+    try {
+      const dir = path.dirname(persistPath);
+      fs.mkdirSync(dir, { recursive: true });
+      const payload = JSON.stringify({
+        version: 1,
+        savedAt: Date.now(),
+        entries: entries.slice(-limit),
+      });
+      const tmpPath = `${persistPath}.tmp-${process.pid}`;
+      fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpPath, persistPath);
+    } catch (err) {
+      console.error('[telemetry] failed to persist history:', err?.message || err);
+    }
+  }
+
+  loadPersisted();
 
   function startTask(meta = {}) {
     const taskId = String(meta.taskId ?? '');
@@ -145,6 +211,10 @@ export function createTelemetry(maxEntries = 100) {
       }
     }
 
+    if (field === 'completedAt' || TERMINAL_STATUSES.has(entry.status)) {
+      persistNow();
+    }
+
     return formatEntry(entry);
   }
 
@@ -154,7 +224,7 @@ export function createTelemetry(maxEntries = 100) {
   }
 
   function snapshot() {
-    const recent = entries.slice(-50).reverse().map(formatEntry);
+    const recent = entries.slice(-limit).reverse().map(formatEntry);
 
     /** @type {Record<string, any>} */
     const byMode = {};
@@ -204,10 +274,15 @@ export function createTelemetry(maxEntries = 100) {
     };
   }
 
+  function flush() {
+    persistNow();
+  }
+
   return {
     startTask,
     mark,
     getTask,
     snapshot,
+    flush,
   };
 }

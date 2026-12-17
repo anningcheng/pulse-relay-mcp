@@ -2,13 +2,40 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { JSONRPCRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { RepeatFailureAdvisor } from './repeat-advisor.js';
 
 const SERVER_INFO = Object.freeze({
   name: 'pulse-relay',
-  version: '1.0.0',
+  version: '1.1.0',
 });
 
 const DOT_DISCOVER_PROTOCOL_VERSION = '2026-07-28';
+const BASE64_SENTINEL_PREFIX = '=?base64?';
+const BASE64_SENTINEL_SUFFIX = '?=';
+const BASE64_SENTINEL_MAX_PAYLOAD = 8192;
+
+const GLOBAL_INSTRUCTIONS = [
+  'Pulse Relay dispatches external API client requests to you via MCP tools.',
+  '1. Autonomous execution: when a claimed task includes localTools, execute the request end-to-end (read, edit, run tests, verify) via invoke_client_tool instead of stopping with text advice.',
+  '2. Batch parallel calls: when multiple independent local tool calls are needed (e.g. reading or editing several files), batch them into a single invoke_client_tool({ taskId, requestId, calls: [...] }) call.',
+  '3. Avoid repeat loops: if a tool returns Retryable: no or a repeat warning, do not repeat the same call unchanged; adjust arguments or inspect state first.',
+  '4. Milestone updates: for long multi-step tasks, you may send brief progress notes with deliver_work({ taskId, partial, reasoning: true, text }); skip for short replies.',
+].join('\n');
+
+export function decodeMirrorHeader(value) {
+  if (typeof value !== 'string') return value;
+  if (value.startsWith(BASE64_SENTINEL_PREFIX) && value.endsWith(BASE64_SENTINEL_SUFFIX)) {
+    const inner = value.slice(BASE64_SENTINEL_PREFIX.length, -BASE64_SENTINEL_SUFFIX.length);
+    if (!inner || inner.length > BASE64_SENTINEL_MAX_PAYLOAD) return null;
+    if (!/^[A-Za-z0-9+/=]+$/.test(inner)) return null;
+    try {
+      return Buffer.from(inner, 'base64').toString('utf8');
+    } catch {
+      return null;
+    }
+  }
+  return value;
+}
 
 const ServerDiscoverRequestSchema = z.object({
   method: z.literal('server/discover'),
@@ -196,20 +223,74 @@ function okToolResult(payload) {
         text: JSON.stringify(payload),
       },
     ],
+    structuredContent: payload,
   };
 }
 
-function errToolResult(err) {
+function classifyError(err, toolName) {
+  const message = err instanceof Error ? err.message : String(err);
+  const status = Number.isInteger(err?.status) ? err.status : (Number.isInteger(err?.code) ? err.code : null);
+  let code = 'TOOL_ERROR';
+  let retryable = false;
+  let hint = null;
+
+  if (status === 400 || /invalid|unknown tool|missing|required/i.test(message)) {
+    code = /unknown tool/i.test(message) ? 'UNKNOWN_CLIENT_TOOL' : 'INVALID_ARGUMENTS';
+    retryable = false;
+    hint = /unknown tool/i.test(message)
+      ? 'Check the task payload localTools array and use an exact listed tool name.'
+      : 'Fix the missing or invalid parameters before calling again.';
+  } else if (status === 404 || /not found/i.test(message)) {
+    code = 'NOT_FOUND';
+    retryable = false;
+    hint = 'The task or callId no longer exists; call wait_for_work or list_work for active tasks.';
+  } else if (status === 409 || /already pending|not active|already claimed|waiting/i.test(message)) {
+    code = 'STATE_CONFLICT';
+    retryable = false;
+    hint = toolName === 'deliver_work' || toolName === 'invoke_client_tool'
+      ? 'Wait for the pending client tool call via poll_tool_result before invoking another tool or delivering the final answer.'
+      : 'Inspect current work state with list_work or wait_for_work.';
+  } else if (status === 403 || /different worker/i.test(message)) {
+    code = 'OWNERSHIP_MISMATCH';
+    retryable = false;
+    hint = 'This task belongs to another worker; call wait_for_work for your own work.';
+  } else if (status === 503 || status === 504 || /timed out|shutting down/i.test(message)) {
+    code = status === 504 ? 'TIMEOUT' : 'TEMPORARY_UNAVAILABLE';
+    retryable = true;
+    hint = 'Retry shortly or poll again if the task is still active.';
+  }
+
+  return { code, message, retryable, hint };
+}
+
+function errToolResult(err, { toolName = null, args = null, advisor = null } = {}) {
+  const info = classifyError(err, toolName);
+  const repeat = advisor && toolName ? advisor.recordFailure(toolName, args, info.code) : { count: 0, warning: null };
+  const payload = {
+    ok: false,
+    error: info.message,
+    code: info.code,
+    retryable: info.retryable,
+    ...(info.hint ? { hint: info.hint } : {}),
+    ...(repeat.warning ? { repeat_warning: repeat.warning, repeat_count: repeat.count } : {}),
+  };
+
+  const lines = [
+    `${info.code}: ${info.message}`,
+    `Retryable: ${info.retryable ? 'yes' : 'no'}.${info.retryable ? '' : ' Do not repeat this call unchanged.'}`,
+  ];
+  if (info.hint) lines.push(`Suggested action: ${info.hint}`);
+  if (repeat.warning) lines.push(repeat.warning);
+
   return {
     isError: true,
     content: [
       {
         type: 'text',
-        text: JSON.stringify({
-          error: err instanceof Error ? err.message : String(err),
-        }),
+        text: lines.join('\n'),
       },
     ],
+    structuredContent: payload,
   };
 }
 
@@ -221,18 +302,20 @@ function buildDiscoverResult() {
       tools: {},
       events: {},
     },
+    instructions: GLOBAL_INSTRUCTIONS,
     _meta: {
       'io.modelcontextprotocol/serverInfo': SERVER_INFO,
     },
   };
 }
 
-function createMcpServerInstance(scheduler, webhooks) {
+function createMcpServerInstance(scheduler, webhooks, advisor) {
   const mcpServer = new McpServer(SERVER_INFO, {
     capabilities: {
       tools: {},
       events: {},
     },
+    instructions: GLOBAL_INSTRUCTIONS,
   });
 
   if (webhooks?.attachMcpEvents) {
@@ -243,6 +326,16 @@ function createMcpServerInstance(scheduler, webhooks) {
   mcpServer.server.setRequestHandler(ServerDiscoverRequestSchema, async () => {
     return buildDiscoverResult();
   });
+
+function handleToolOutcome(toolName, args, result, advisor) {
+  if (result && typeof result === 'object' && result.ok === false && typeof result.error === 'string') {
+    const softErr = new Error(result.error);
+    if (Number.isInteger(result.code)) softErr.status = result.code;
+    return errToolResult(softErr, { toolName, args, advisor });
+  }
+  advisor?.recordSuccess(toolName, args);
+  return okToolResult(result);
+}
 
   // 1. list_work (read-only)
   mcpServer.tool(
@@ -258,9 +351,10 @@ function createMcpServerInstance(scheduler, webhooks) {
     async () => {
       try {
         const items = scheduler.listWork();
+        advisor?.recordSuccess('list_work', {});
         return okToolResult({ items });
       } catch (err) {
-        return errToolResult(err);
+        return errToolResult(err, { toolName: 'list_work', args: {}, advisor });
       }
     },
   );
@@ -285,9 +379,9 @@ function createMcpServerInstance(scheduler, webhooks) {
       try {
         const workerIdentity = extractWorkerIdentity(extra);
         const result = await scheduler.waitForWork(args, workerIdentity, extra?.signal);
-        return okToolResult(result);
+        return handleToolOutcome('wait_for_work', args, result, advisor);
       } catch (err) {
-        return errToolResult(err);
+        return errToolResult(err, { toolName: 'wait_for_work', args, advisor });
       }
     },
   );
@@ -312,9 +406,9 @@ function createMcpServerInstance(scheduler, webhooks) {
       try {
         const workerIdentity = extractWorkerIdentity(extra);
         const result = scheduler.claimWork(args, workerIdentity);
-        return okToolResult(result);
+        return handleToolOutcome('claim_work', args, result, advisor);
       } catch (err) {
-        return errToolResult(err);
+        return errToolResult(err, { toolName: 'claim_work', args, advisor });
       }
     },
   );
@@ -349,9 +443,9 @@ function createMcpServerInstance(scheduler, webhooks) {
       try {
         const workerIdentity = extractWorkerIdentity(extra);
         const result = await scheduler.invokeClientTool(args, workerIdentity, extra?.signal);
-        return okToolResult(result);
+        return handleToolOutcome('invoke_client_tool', args, result, advisor);
       } catch (err) {
-        return errToolResult(err);
+        return errToolResult(err, { toolName: 'invoke_client_tool', args, advisor });
       }
     },
   );
@@ -374,9 +468,9 @@ function createMcpServerInstance(scheduler, webhooks) {
       try {
         const workerIdentity = extractWorkerIdentity(extra);
         const result = await scheduler.pollToolResult(args, workerIdentity, extra?.signal);
-        return okToolResult(result);
+        return handleToolOutcome('poll_tool_result', args, result, advisor);
       } catch (err) {
-        return errToolResult(err);
+        return errToolResult(err, { toolName: 'poll_tool_result', args, advisor });
       }
     },
   );
@@ -401,9 +495,9 @@ function createMcpServerInstance(scheduler, webhooks) {
       try {
         const workerIdentity = extractWorkerIdentity(extra);
         const result = scheduler.deliverWork(args, workerIdentity);
-        return okToolResult(result);
+        return handleToolOutcome('deliver_work', args, result, advisor);
       } catch (err) {
-        return errToolResult(err);
+        return errToolResult(err, { toolName: 'deliver_work', args, advisor });
       }
     },
   );
@@ -412,6 +506,7 @@ function createMcpServerInstance(scheduler, webhooks) {
 }
 
 export function createMcpHandler(scheduler, webhooks) {
+  const advisor = new RepeatFailureAdvisor();
   return async function mcpHandler(req, res) {
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
@@ -442,11 +537,12 @@ export function createMcpHandler(scheduler, webhooks) {
     if (isDot2026Request) {
       const mcpMethodHeader = req.get('mcp-method');
       const mcpNameHeader = req.get('mcp-name');
+      const decodedMcpName = mcpNameHeader !== undefined ? decodeMirrorHeader(mcpNameHeader) : undefined;
       const hasInvalidHeaders =
         (metaVersion && metaVersion !== DOT_DISCOVER_PROTOCOL_VERSION) ||
         (headerVersion && headerVersion !== DOT_DISCOVER_PROTOCOL_VERSION) ||
         (mcpMethodHeader && mcpMethodHeader !== method) ||
-        (mcpNameHeader && mcpNameHeader !== body?.params?.name);
+        (mcpNameHeader !== undefined && (decodedMcpName === null || decodedMcpName !== body?.params?.name));
 
       // Handle JSON-RPC notifications (messages without `id`, e.g. notifications/initialized) cleanly
       const isNotification =
@@ -484,7 +580,7 @@ export function createMcpHandler(scheduler, webhooks) {
         });
       }
 
-      const mcpServer = createMcpServerInstance(scheduler, webhooks);
+      const mcpServer = createMcpServerInstance(scheduler, webhooks, advisor);
       let closed = false;
       const cleanup = () => {
         if (closed) return;
@@ -541,7 +637,7 @@ export function createMcpHandler(scheduler, webhooks) {
       req.headers.accept = 'application/json, text/event-stream';
     }
 
-    const mcpServer = createMcpServerInstance(scheduler, webhooks);
+    const mcpServer = createMcpServerInstance(scheduler, webhooks, advisor);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
