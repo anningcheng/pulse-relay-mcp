@@ -82,6 +82,12 @@ export async function validateWebhookUrl(rawUrl, lookupFn = dns.lookup) {
     throw new Error('Webhook host must be under chatgpt.com or openai.com');
   }
 
+  // In edge runtimes (e.g. Cloudflare Workers) where `node:dns` is unavailable and
+  // egress SSRF isolation is enforced by the platform, callers may pass lookupFn = null.
+  if (lookupFn === null) {
+    return parsed.toString();
+  }
+
   let records;
   try {
     records = await lookupFn(parsed.hostname, { all: true });
@@ -198,7 +204,7 @@ function combineSignals(signal, timeoutMs) {
 
 export function createWebhookHub(db, config, deps = {}) {
   const fetchFn = deps.fetch ?? globalThis.fetch;
-  const lookupFn = deps.lookup ?? dns.lookup;
+  const lookupFn = deps.lookup !== undefined ? deps.lookup : dns.lookup;
   const baseRetryDelayMs = deps.baseRetryDelayMs ?? BASE_RETRY_DELAY_MS;
   const cipher = createCipherHelpers(config.EVENT_KEY);
 

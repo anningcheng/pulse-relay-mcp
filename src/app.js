@@ -134,7 +134,7 @@ export function createApp(db, config, options = {}) {
     maxEntries: 50,
     persistPath: options.telemetryPersistPath || null,
   });
-  const webhooks = createWebhookHub(db, config);
+  const webhooks = createWebhookHub(db, config, options.webhookDeps || {});
   const scheduler = new PulseScheduler({ db, webhooks, telemetry, config });
   const mcpHandler = createMcpHandler(scheduler, webhooks);
 

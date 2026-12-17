@@ -1,18 +1,69 @@
 # Pulse Relay
 
-`pulse-relay` 是面向 ChatGPT Dot 的轻量级、低延迟双向中继网关，将 ChatGPT Dot 代理池包装为标准 **OpenAI Chat Completions (`/v1/chat/completions`)** 与 **OpenAI Responses API (`/v1/responses`)**。
-
-核心特性：
-- **零审查快路径**：去掉所有冗余的 review / audit 环节，事件直达调度。
-- **温备代理池（Warm Standby Pool）**：子代理通过 `wait_for_work` 长轮询常驻待命，首字延迟显著降低。
-- **双协议网关**：同时原生支持 `/v1/chat/completions`（Magpie / 通用客户端）与 `/v1/responses`（Codex CLI / 新版 OpenAI SDK），SSE 立即 `flushHeaders()` 并每 10s 发送 `: keepalive`。
-- **同会话自动排队**：同一 `X-Session-Id` 并发请求自动排队等待，不再粗暴返回 409。
+**Pulse Relay** 是面向 **ChatGPT Dot** 的轻量级、低延迟双向中继网关，将 ChatGPT Dot 代理池封装为标准的多协议大模型 API，一套代码同时支持 **Docker / VPS 自托管** 与 **Cloudflare Workers 免费计划（SQLite Durable Object）** 部署。
 
 ---
 
-## 1. Docker Compose + Caddy 部署
+## 核心特性
 
-### 1.1 生成密钥并配置 `.env`
+- **三协议原生兼容**：
+  - **OpenAI Chat Completions** (`POST /v1/chat/completions`)：支持 SSE 流式输出、多轮工具调用、图片多模态输入，适配 Magpie、OpenCode、Cherry Studio 等客户端。
+  - **OpenAI Responses API + 原生 WebSocket** (`POST /v1/responses` & `wss://.../v1/responses`)：直连 Codex CLI / VS Code Codex 插件，零 405/404 降级。
+  - **Anthropic / Claude Messages API** (`POST /v1/messages`、`POST /v1/messages/count_tokens` 及 `/claude/v1/*` 别名)：直连 **Claude Code** 等 Anthropic 生态客户端，自动映射模型并透传工具调用与图片。
+- **多模态图片输入**：自动声明 vision 能力字段，完整透传用户消息和客户端工具返回的图片（Data URI / Base64 / URL）为标准 MCP Image Content Block。
+- **零延迟标题快路径**：自动拦截客户端后台会话标题生成请求（DSH / Codex / Claude / OpenCode），1ms 本地直返，不占用 Dot 子代理配额。
+- **温备代理池与会话续接**：子代理通过 `wait_for_work` 长轮询常驻待命，支持多档位温备目标（如 `medium`/`high`/`ultra`），热机秒接排队仅 2~6ms；同会话并发自动排队，放弃的工具等待自动让位防死锁。
+- **客户端工具批处理与容错**：支持 `invoke_client_tool` 批量并发工具调用、重复失败诊断建议（Repeat Failure Advisor）以及结构化 MCP 错误提示。
+- **中文实时监控面板**（`/dashboard`）：实时查看热机池状态、最近 50 条持久化任务记录、同会话色彩分组、排队/生成耗时与一键重试/诊断。
+- **零信任安全设计**：OAuth 2.1（DCR + PKCE）、AES-256-GCM 加密存储 Webhook Secret、Standard Webhooks 签名投递、严格白名单防 SSRF。
+
+---
+
+## 部署模式对比
+
+| 维度 | Docker / VPS 模式（完整版） | Cloudflare Workers 模式（免费计划可用） |
+| :--- | :--- | :--- |
+| **服务器成本** | 需要 1 台 VPS + 域名 | **\$0 / 月**（CF Workers Free + SQLite DO） |
+| **配置复杂度** | `.env` + `docker compose` + Caddy | 仅需 1 个 `ACCESS_KEY` Secret（自动派生全部密钥） |
+| **HTTPS 域名** | Caddy 自动签发 | 自带 `*.workers.dev`，也可绑定自定义域名 |
+| **持久化存储** | Node 内置 `node:sqlite` + 磁盘 JSON | Durable Object 内置 SQLite（`new_sqlite_classes`） |
+| **温备代理池** | 强烈推荐（支持多档位 `WARM_POOL_TARGETS`） | 默认关闭（`WARM_POOL_SIZE=0`），避免消耗免费配额 |
+| **超长代理任务** | 支持（可配置 `TURN_TIMEOUT_MS` 至数小时） | 受 CF 边缘连接/空闲限制，适合常规交互与轻量编码 |
+| **推荐场景** | 重度编码 Agent、高并发多档位秒接 | 个人尝鲜、零成本部署、快速分享 |
+
+---
+
+## 方式一：Cloudflare Workers 部署（免费计划可用）
+
+无需购买服务器，直接将仓库部署到 Cloudflare Workers。
+
+### 1.1 一键通过 Cloudflare Dashboard（Git 导入）
+
+1. Fork 本仓库到你的 GitHub。
+2. 登录 [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages** → **Create** → **Import a repository**，选择你的仓库。
+3. 保持默认配置（Cloudflare 会自动读取根目录的 [`wrangler.toml`](./wrangler.toml)），点击 **Deploy**。
+4. 进入该 Worker 的 **Settings → Variables and Secrets**，添加一个 **Secret**：
+   - 变量名：`ACCESS_KEY`
+   - 值：任意至少 32 位的随机强密码（例如用 `openssl rand -hex 32` 生成）
+   > **单密钥说明**：只需配置 `ACCESS_KEY`，Worker 会自动将其用作 `API_KEY` 与 OAuth 授权码 `OWNER_CODE`，并通过 SHA-256 派生出稳定的 32 字节 `EVENT_KEY`。如需独立管理，也可分别配置 `API_KEY`、`OWNER_CODE`、`EVENT_KEY`。
+   > **自定义域名**：如绑定了自定义域名，建议同时在 Variables 中添加 `PUBLIC_URL=https://你的域名`；不填则首次请求时自动识别当前 HTTPS 域名。
+
+### 1.2 或使用 Wrangler CLI 部署
+
+```bash
+npm install -g wrangler
+wrangler login
+wrangler secret put ACCESS_KEY
+wrangler deploy
+```
+
+> **关于免费计划配额**：`wrangler.toml` 默认设置 `WARM_POOL_SIZE = "0"`（按需冷启动，不在后台持续轮询），完全兼容 Cloudflare Workers Free Plan（含 SQLite Durable Object）。
+
+---
+
+## 方式二：Docker Compose + Caddy 部署（VPS 完整版）
+
+### 2.1 生成密钥并配置 `.env`
 
 ```bash
 cp .env.example .env
@@ -38,18 +89,21 @@ OWNER_CODE=你的_OWNER_CODE
 EVENT_KEY=你的_43位_base64url_EVENT_KEY
 HOST=0.0.0.0
 PORT=8787
+
+# 可选：开启多档位温备池（总槽位 0..12）
+# WARM_POOL_TARGETS=gpt-6.3-astra:medium:1,gpt-6.3-astra:high:1,gpt-6.3-astra:ultra:1
 ```
 
-### 1.2 启动容器
+### 2.2 启动容器
 
 ```bash
 docker compose up -d --build
 curl -fsS http://127.0.0.1:18799/health
 ```
 
-### 1.3 Caddy 反向代理配置
+### 2.3 Caddy 反向代理配置
 
-在 `/etc/caddy/Caddyfile` 中添加（**务必关闭缓冲**以保证 SSE 流式输出和长轮询不被截断）：
+在 `/etc/caddy/Caddyfile` 中添加（**务必设置 `flush_interval -1`** 以保证 SSE 流式输出和长轮询不被缓冲截断）：
 
 ```caddyfile
 relay.example.com {
@@ -71,28 +125,25 @@ sudo systemctl reload caddy
 
 ---
 
-## 2. ChatGPT Plugins / Dot 中配置 OAuth
+## 3. 在 ChatGPT Dot 中接入 Pulse Relay
 
 1. 在 ChatGPT Dot 插件/连接器管理页面，点击 **Add Custom MCP Server**。
 2. 填写 MCP Endpoint URL：
    ```text
-   https://relay.example.com/mcp
+   https://你的域名/mcp
    ```
-3. 认证方式选择 **OAuth 2.1（自动发现 / DCR）**，ChatGPT 会自动请求：
-   - `/.well-known/oauth-protected-resource`
-   - `/.well-known/oauth-authorization-server`
-   - `/register`（动态客户端注册）
-4. 浏览器跳转到 `https://relay.example.com/authorize` 后，输入 `.env` 中的 `OWNER_CODE` 完成授权。
-5. 授权成功后，在 Dot 中确认已启用 `pulse-relay` 连接器及其事件订阅权限。
+3. 认证方式选择 **OAuth 2.1（自动发现 / DCR）**，ChatGPT 会自动完成发现与注册。
+4. 浏览器跳转到 `https://你的域名/authorize` 后：
+   - **Docker 模式**：输入 `.env` 中的 `OWNER_CODE` 完成授权。
+   - **CF 单密钥模式**：直接输入你设置的 `ACCESS_KEY` 即可完成授权。
+5. 授权成功后，在 Dot 插件设置中将工具权限设为 **全部允许（Always Allow）**，并确认已启用 `pulse.ready` 事件订阅。
 
----
+### Dot 订阅提示词（精简高速版）
 
-## 3. Dot 订阅与温备池提示词（零审查精简版）
-
-在 ChatGPT Dot 中创建面向 `pulse.ready` 事件的订阅/自动化指令时，直接使用以下精简提示词（**无任何审查代理开销**）：
+在 ChatGPT Dot 中为 `pulse.ready` 事件配置订阅规则时，使用以下提示词：
 
 ```text
-订阅 pulse-relay 的 `pulse.ready` 事件。收到事件后，直接根据事件 payload 字段调度，不需要额外调用 list_work，也不要创建任何审查/复核子代理：
+订阅 pulse-relay 的 `pulse.ready` 事件。收到事件后，直接根据事件 payload 字段调度，不需要额外调用 list_work，也不要创建审查/复核子代理：
 
 1. 当 `payload.kind === "replenish_warm"`（补充温备池）：
    - 调用 `spawn_agent`，使用 `name = payload.newAgentName`，显式指定 `model = payload.preferredModel` 与 `reasoning_effort = payload.reasoningEffort`。
@@ -103,8 +154,8 @@ sudo systemctl reload caddy
      (2) 若返回 `action === "poll_again"`，用 `nextIdleCount` 继续调用 `wait_for_work`。
      (3) 若返回 `action === "retire"`，立即结束退出。
      (4) 若返回 `action === "execute"`，严格按 `messages` 与 `instruction` 完成任务：
-         - 如需调用客户端本地工具，调用 `invoke_client_tool`（内置短等待）；若返回 `state === "pending"`，则调用 `poll_tool_result` 直到拿到结果。
-         - 流式或分段输出时可调用 `deliver_work({ taskId, text, partial: <递增序号> })`。
+         - 如需调用客户端本地工具，调用 `invoke_client_tool`（支持单次或批量 `calls`）；若返回 `state === "pending"`，则调用 `poll_tool_result` 直到拿到结果。
+         - 长任务关键节点或流式输出时，可调用 `deliver_work({ taskId, text, partial: <递增序号> })` 发送阶段汇报。
          - 最终交付必须调用 `deliver_work({ taskId, text })`（不传 `partial`）。
          - 交付完成后，回到步骤 (1) 将 `idleCount` 重置为 0，继续待命。」
 
@@ -119,16 +170,9 @@ sudo systemctl reload caddy
 
 ---
 
-## 4. 客户端接入示例
+## 4. 客户端接入指南
 
-### 4.1 Magpie / OpenAI Chat Completions 客户端
-
-- **Base URL**: `https://relay.example.com/v1`
-- **API Key**: `.env` 中的 `API_KEY`
-- **推荐模型**: `gpt-6.3-astra-low`、`gpt-6.3-astra-high`、`gpt-6.2-sol-ultra`、`gpt-auto`
-- **会话粘性（可选）**：传递请求头 `X-Session-Id: <your-session-id>`；若省略，网关会自动生成临时会话 ID，开箱即用。
-
-### 4.2 Codex CLI（直连 `/v1/responses`，无需 Magpie）
+### 4.1 Codex CLI / VS Code Codex 插件（OpenAI Responses + WebSocket）
 
 在 `~/.codex/config.toml` 中配置：
 
@@ -139,63 +183,53 @@ model_reasoning_effort = "high"
 
 [model_providers.pulse_relay]
 name = "Pulse Relay"
-base_url = "https://relay.example.com/v1"
+base_url = "https://你的域名/v1"
 env_key = "PULSE_RELAY_API_KEY"
 wire_api = "responses"
 ```
 
-设置环境变量后直接运行 `codex`：
-
 ```bash
-export PULSE_RELAY_API_KEY="你的_API_KEY"
+export PULSE_RELAY_API_KEY="你的_API_KEY_或_ACCESS_KEY"
 codex
 ```
 
-### 4.3 `curl` 测试示例
-
-查看可用模型：
+### 4.2 Claude Code（Anthropic Messages API）
 
 ```bash
-curl -sS https://relay.example.com/v1/models \
-  -H "Authorization: Bearer $API_KEY" | jq .
+export ANTHROPIC_BASE_URL="https://你的域名"
+export ANTHROPIC_AUTH_TOKEN="你的_API_KEY_或_ACCESS_KEY"
+claude
 ```
 
-Chat Completions 流式请求：
+### 4.3 Magpie / OpenCode / Cherry Studio（OpenAI Chat Completions）
+
+- **Base URL**: `https://你的域名/v1`
+- **API Key**: `API_KEY`（CF 单密钥模式下即 `ACCESS_KEY`）
+- **可选模型**: 通过 `GET /v1/models` 自动拉取（如 `gpt-6.3-astra-medium`、`gpt-6.3-astra-high`、`gpt-6.3-astra-ultra`、`gpt-6.3-astra-persistent`、`gpt-6.2-sol-ultra` 等，默认全部声明图片多模态支持）
+- **会话粘性**: 支持 `X-Session-Id`、`x-codex-session-id`、`prompt_cache_key`、`metadata.session_id` 自动识别同会话
+
+---
+
+## 5. 监控面板与常用接口
+
+- **中文监控面板**：浏览器访问 `https://你的域名/dashboard`，输入 `API_KEY`（或 `ACCESS_KEY`）即可实时查看温备池、最近 50 条任务记录及耗时分布。
+- **健康检查**：`GET /health`
+- **模型列表**：`GET /v1/models`（需 Bearer Token）
+- **JSON 指标**：`GET /metrics`（需 Bearer Token）
+
+---
+
+## 6. 本地开发与测试
+
+需要 **Node.js >= 24**（使用内置 `node:sqlite` 与 `node:test`）：
 
 ```bash
-curl -N https://relay.example.com/v1/chat/completions \
-  -H "Authorization: Bearer $API_KEY" \
-  -H "Content-Type: application/json" \
-  -H "X-Session-Id: demo-session-1" \
-  -d '{
-    "model": "gpt-6.3-astra",
-    "reasoning_effort": "low",
-    "stream": true,
-    "stream_options": { "include_usage": true },
-    "messages": [
-      { "role": "user", "content": "用一句话介绍 Pulse Relay。" }
-    ]
-  }'
+npm install
+npm test
 ```
 
-Responses API 流式请求：
+---
 
-```bash
-curl -N https://relay.example.com/v1/responses \
-  -H "Authorization: Bearer $API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "gpt-6.3-astra",
-    "reasoning": { "effort": "medium" },
-    "stream": true,
-    "instructions": "回答简洁准确。",
-    "input": "列出 3 个 Node.js 24 的实用内置特性。"
-  }'
-```
+## License
 
-查看运行指标：
-
-```bash
-curl -sS https://relay.example.com/metrics \
-  -H "Authorization: Bearer $API_KEY" | jq .
-```
+[MIT](./LICENSE)

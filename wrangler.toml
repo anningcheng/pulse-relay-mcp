@@ -1,0 +1,19 @@
+name = "pulse-relay"
+main = "cf/worker.js"
+compatibility_date = "2025-05-01"
+compatibility_flags = ["nodejs_compat"]
+
+[durable_objects]
+bindings = [
+  { name = "PULSE_RELAY", class_name = "PulseRelayDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PulseRelayDO"]
+
+[vars]
+# Optional: set your custom domain (e.g. "https://pulse.example.com").
+# If omitted, Pulse Relay auto-detects the HTTPS origin on first request.
+# PUBLIC_URL = "https://pulse.example.com"
+WARM_POOL_SIZE = "0"
