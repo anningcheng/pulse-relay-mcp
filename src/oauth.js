@@ -53,8 +53,12 @@ export function isAllowedRedirectUri(rawUri) {
     return false;
   }
 
-  if (parsed.hostname === 'oauth-redirect.googleusercontent.com') {
-    return /^\/r\/[A-Za-z0-9._-]+$/.test(parsed.pathname);
+  if (
+    parsed.hostname === 'oauth-redirect.googleusercontent.com' ||
+    parsed.hostname === 'oauth-redirect-sandbox.googleusercontent.com' ||
+    parsed.hostname === 'oauth-redirect-test.googleusercontent.com'
+  ) {
+    return /^\/[ra]\/[A-Za-z0-9._-]+$/.test(parsed.pathname);
   }
 
   return false;
@@ -279,10 +283,11 @@ export function installOAuth(app, db, config) {
     const redirectUris = Array.isArray(body.redirect_uris) ? body.redirect_uris : [];
 
     if (redirectUris.length === 0 || !redirectUris.every((u) => isAllowedRedirectUri(u))) {
+      console.warn('[oauth] rejected /register redirect_uris:', JSON.stringify(redirectUris));
       return res.status(400).json({
         error: 'invalid_redirect_uri',
         error_description:
-          'redirect_uris must be a non-empty list of allowed ChatGPT OAuth redirect URLs',
+          'redirect_uris must be a non-empty list of allowed OAuth redirect URLs',
       });
     }
 
@@ -392,7 +397,7 @@ export function installOAuth(app, db, config) {
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'same-origin',
       'Content-Security-Policy':
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com https://oauth-redirect.googleusercontent.com; frame-ancestors 'none'; base-uri 'none'",
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com https://oauth-redirect.googleusercontent.com https://oauth-redirect-sandbox.googleusercontent.com https://oauth-redirect-test.googleusercontent.com; frame-ancestors 'none'; base-uri 'none'",
     });
   }
 
