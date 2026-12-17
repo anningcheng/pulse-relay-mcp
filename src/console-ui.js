@@ -975,11 +975,13 @@ export function renderConsoleHtml() {
               <th class="num-right">排队耗时</th>
               <th class="num-right">生成耗时</th>
               <th class="num-right">总耗时</th>
+              <th class="num-right">用量 (↑/↓)</th>
+              <th class="num-right">avg tok/s</th>
               <th>状态</th>
             </tr>
           </thead>
           <tbody id="recentTasksBody">
-            <tr><td colspan="10" class="empty-state">暂无数据</td></tr>
+            <tr><td colspan="12" class="empty-state">暂无数据</td></tr>
           </tbody>
         </table>
       </div>
@@ -1127,6 +1129,30 @@ export function renderConsoleHtml() {
         persistent: '持久',
       };
 
+      function fmtTok(n) {
+        if (n == null || Number.isNaN(Number(n))) return '--';
+        const v = Math.max(0, Math.round(Number(n)));
+        if (v >= 10000) return (v / 10000).toFixed(1) + '万';
+        return v.toLocaleString('en-US');
+      }
+
+      function usageCell(r) {
+        const hasP = typeof r.promptTokens === 'number';
+        const hasC = typeof r.completionTokens === 'number';
+        if (!hasP && !hasC) return '<td class="mono num-right muted">--</td>';
+        const p = hasP ? r.promptTokens : 0;
+        const c = hasC ? r.completionTokens : 0;
+        const tip = '输入 ' + p.toLocaleString('en-US') + ' · 输出 ' + c.toLocaleString('en-US') + ' tokens';
+        return '<td class="mono num-right" title="' + esc(tip) + '"><span class="muted">↑' + esc(fmtTok(p)) + '</span> · <span>↓' + esc(fmtTok(c)) + '</span></td>';
+      }
+
+      function tpsCell(r) {
+        if (typeof r.avgTokensPerSec !== 'number' || !Number.isFinite(r.avgTokensPerSec)) {
+          return '<td class="mono num-right muted">--</td>';
+        }
+        return '<td class="mono num-right" style="color:var(--green)">' + esc(r.avgTokensPerSec.toFixed(1)) + ' tok/s</td>';
+      }
+
       function fmtEffort(effort) {
         if (!effort) return '--';
         const key = String(effort).toLowerCase();
@@ -1259,7 +1285,7 @@ export function renderConsoleHtml() {
         const shown = filterSid ? list.filter((r) => r.sessionId === filterSid) : list;
         el.recentTasksChip.textContent = shown.length + ' 条记录';
         if (shown.length === 0) {
-          el.recentTasksBody.innerHTML = '<tr><td colspan="10" class="empty-state">暂无数据</td></tr>';
+          el.recentTasksBody.innerHTML = '<tr><td colspan="12" class="empty-state">暂无数据</td></tr>';
           return;
         }
         const rowHtml = (r) => '<tr' + sessRowAttrs(r.sessionId) + '>' +
@@ -1272,6 +1298,8 @@ export function renderConsoleHtml() {
           '<td class="mono num-right">' + esc(fmtMs(r.queueToClaimMs)) + '</td>' +
           '<td class="mono num-right">' + esc(fmtMs(r.claimToFirstChunkMs)) + '</td>' +
           '<td class="mono num-right"><strong>' + esc(fmtMs(r.totalMs)) + '</strong></td>' +
+          usageCell(r) +
+          tpsCell(r) +
           '<td>' + statusBadge(r.status) + '</td>' +
           '</tr>';
         if (viewMode !== 'group') {
@@ -1287,9 +1315,9 @@ export function renderConsoleHtml() {
           groups.forEach((rows, k) => {
             if (k) {
               const c = sessColor(k).join(',');
-              html += '<tr class="group-row"><td colspan="10" style="border-left:3px solid rgb(' + c + ');color:rgb(' + c + ')" title="' + esc(k) + '">● ' + esc(shortSid(k)) + ' · 共 ' + rows.length + ' 轮</td></tr>';
+              html += '<tr class="group-row"><td colspan="12" style="border-left:3px solid rgb(' + c + ');color:rgb(' + c + ')" title="' + esc(k) + '">● ' + esc(shortSid(k)) + ' · 共 ' + rows.length + ' 轮</td></tr>';
             } else {
-              html += '<tr class="group-row"><td colspan="10" class="muted">● 无会话 · 共 ' + rows.length + ' 轮</td></tr>';
+              html += '<tr class="group-row"><td colspan="12" class="muted">● 无会话 · 共 ' + rows.length + ' 轮</td></tr>';
             }
             html += rows.map(rowHtml).join('');
           });

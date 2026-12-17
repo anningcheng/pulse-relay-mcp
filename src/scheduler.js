@@ -1958,9 +1958,6 @@ export class PulseScheduler {
       trailingDelta = chunk;
     }
 
-    this.telemetry.mark(task.taskId, 'firstChunkAt');
-    this.telemetry.mark(task.taskId, 'completedAt', { status: 'completed' });
-
     const promptTokens = estimatePromptTokens(task.messages, task.tools);
     const completionTokens = estimateCompletionTokens(finalContent, null);
     const usage = {
@@ -1968,6 +1965,13 @@ export class PulseScheduler {
       completion_tokens: completionTokens,
       total_tokens: promptTokens + completionTokens,
     };
+
+    this.telemetry.mark(task.taskId, 'firstChunkAt');
+    this.telemetry.mark(task.taskId, 'completedAt', {
+      status: 'completed',
+      promptTokens,
+      completionTokens,
+    });
 
     task.status = 'completed';
     this.#clearTaskTimers(task);

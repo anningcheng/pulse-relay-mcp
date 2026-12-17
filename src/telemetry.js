@@ -52,10 +52,20 @@ function computeDurations(entry) {
       ? Math.max(0, entry.completedAt - entry.enqueuedAt)
       : null;
 
+  const execMs =
+    entry.completedAt != null && (entry.claimedAt != null || entry.enqueuedAt != null)
+      ? Math.max(1, entry.completedAt - (entry.claimedAt ?? entry.enqueuedAt))
+      : null;
+  const avgTokensPerSec =
+    typeof entry.completionTokens === 'number' && entry.completionTokens > 0 && execMs != null
+      ? Number(((entry.completionTokens * 1000) / execMs).toFixed(1))
+      : null;
+
   return {
     queueToClaimMs,
     claimToFirstChunkMs,
     totalMs,
+    avgTokensPerSec,
   };
 }
 
@@ -105,6 +115,8 @@ export function createTelemetry(maxEntries = 50, options = {}) {
           claimedAt: typeof item.claimedAt === 'number' ? item.claimedAt : null,
           firstChunkAt: typeof item.firstChunkAt === 'number' ? item.firstChunkAt : null,
           completedAt: typeof item.completedAt === 'number' ? item.completedAt : (typeof item.enqueuedAt === 'number' ? item.enqueuedAt : Date.now()),
+          promptTokens: typeof item.promptTokens === 'number' ? item.promptTokens : null,
+          completionTokens: typeof item.completionTokens === 'number' ? item.completionTokens : null,
         };
         if (byId.has(normalized.taskId)) continue;
         entries.push(normalized);
@@ -157,6 +169,8 @@ export function createTelemetry(maxEntries = 50, options = {}) {
       claimedAt: meta.claimedAt ?? null,
       firstChunkAt: meta.firstChunkAt ?? null,
       completedAt: meta.completedAt ?? null,
+      promptTokens: typeof meta.promptTokens === 'number' ? meta.promptTokens : null,
+      completionTokens: typeof meta.completionTokens === 'number' ? meta.completionTokens : null,
     };
 
     if (byId.has(taskId)) {
@@ -203,6 +217,8 @@ export function createTelemetry(maxEntries = 50, options = {}) {
       if (extra.effort !== undefined) entry.effort = extra.effort;
       if (extra.status !== undefined) entry.status = extra.status;
       if (extra.error !== undefined) entry.error = extra.error;
+      if (typeof extra.promptTokens === 'number') entry.promptTokens = extra.promptTokens;
+      if (typeof extra.completionTokens === 'number') entry.completionTokens = extra.completionTokens;
       for (const tsField of ['enqueuedAt', 'dispatchedAt', 'claimedAt', 'firstChunkAt', 'completedAt']) {
         if (typeof extra[tsField] === 'number') {
           if (tsField === 'firstChunkAt' && entry.firstChunkAt != null) continue;
