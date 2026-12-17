@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { resolveModelRoute } from './models.js';
 import { extractRichContentAndImages } from './media.js';
+import { maybeLocalTitleReply } from './title-fastpath.js';
 
 const SSE_KEEPALIVE_MS = 10_000;
 const WS_PING_INTERVAL_MS = 20_000;
@@ -405,6 +406,12 @@ export function installResponsesApi(app, scheduler, _config) {
 
     const tools = translateResponsesTools(body.tools);
     const toolChoice = translateToolChoice(body.tool_choice);
+    const quickTitle = generate
+      ? maybeLocalTitleReply(messages, {
+          responseFormat: body.text?.format || body.response_format,
+          hasTools: Boolean(tools?.length),
+        })
+      : null;
     const sessionId = resolveSessionId(req, body, messages, route);
     const explicitSession = hasExplicitSession(req, body);
     const responseId = `resp_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
@@ -432,6 +439,7 @@ export function installResponsesApi(app, scheduler, _config) {
       ok: true,
       route,
       generate,
+      quickTitle,
       messages,
       tools,
       toolChoice,
@@ -447,6 +455,7 @@ export function installResponsesApi(app, scheduler, _config) {
     const {
       route,
       generate,
+      quickTitle,
       messages,
       tools,
       toolChoice,
@@ -474,6 +483,37 @@ export function installResponsesApi(app, scheduler, _config) {
           output: [],
           outputText: '',
           usage: formatResponsesUsage(null),
+        }),
+      });
+      return;
+    }
+
+    if (quickTitle !== null) {
+      sendEvent('response.in_progress', { response: initialResponse });
+      const msgId = `msg_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      const part = { type: 'output_text', text: quickTitle, annotations: [] };
+      const completedMsg = { id: msgId, type: 'message', status: 'completed', role: 'assistant', content: [part] };
+      sendEvent('response.output_item.added', {
+        output_index: 0,
+        item: { id: msgId, type: 'message', status: 'in_progress', role: 'assistant', content: [] },
+      });
+      sendEvent('response.content_part.added', {
+        item_id: msgId,
+        output_index: 0,
+        content_index: 0,
+        part: { type: 'output_text', text: '', annotations: [] },
+      });
+      sendEvent('response.output_text.delta', { item_id: msgId, output_index: 0, content_index: 0, delta: quickTitle });
+      sendEvent('response.output_text.done', { item_id: msgId, output_index: 0, content_index: 0, text: quickTitle });
+      sendEvent('response.content_part.done', { item_id: msgId, output_index: 0, content_index: 0, part });
+      sendEvent('response.output_item.done', { output_index: 0, item: completedMsg });
+      sendEvent('response.completed', {
+        response: buildBaseResponse({
+          ...baseMeta,
+          status: 'completed',
+          output: [completedMsg],
+          outputText: quickTitle,
+          usage: formatResponsesUsage({ prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }),
         }),
       });
       return;
@@ -782,6 +822,26 @@ export function installResponsesApi(app, scheduler, _config) {
     });
 
     if (!stream) {
+      if (prepared.quickTitle !== null) {
+        const outputText = prepared.quickTitle;
+        return res.status(200).json(
+          buildBaseResponse({
+            ...baseMeta,
+            status: 'completed',
+            output: [
+              {
+                id: `msg_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
+                type: 'message',
+                status: 'completed',
+                role: 'assistant',
+                content: [{ type: 'output_text', text: outputText, annotations: [] }],
+              },
+            ],
+            outputText,
+            usage: formatResponsesUsage({ prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }),
+          }),
+        );
+      }
       try {
         const result = await scheduler.submit({
           sessionId,

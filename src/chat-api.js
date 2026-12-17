@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { listModelIds, resolveModelRoute } from './models.js';
 import { extractRichContentAndImages } from './media.js';
+import { maybeLocalTitleReply } from './title-fastpath.js';
 
 const MODEL_CREATED_TS = 1735689600;
 const SSE_KEEPALIVE_MS = 10_000;
@@ -118,8 +119,12 @@ export function installChatApi(app, scheduler, _config) {
       output_modalities: ['text'],
       capabilities: {
         vision: true,
+        attachment: true,
         tool_calling: true,
+        toolcall: true,
         reasoning: true,
+        input: { text: true, image: true },
+        output: { text: true },
       },
       architecture: {
         modality: 'text+image->text',
@@ -203,6 +208,55 @@ export function installChatApi(app, scheduler, _config) {
     const stream = Boolean(body.stream);
     const includeUsage = Boolean(body.stream_options?.include_usage);
     const tools = Array.isArray(body.tools) ? body.tools : undefined;
+
+    // Local 1ms fast-path for background session title generation
+    const quickTitle = maybeLocalTitleReply(messages, {
+      responseFormat: body.response_format,
+      hasTools: Boolean(tools?.length),
+    });
+    if (quickTitle !== null) {
+      const completionId = `chatcmpl-${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+      const created = Math.floor(Date.now() / 1000);
+      if (!stream) {
+        return res.status(200).json({
+          id: completionId,
+          object: 'chat.completion',
+          created,
+          model: route.canonicalId,
+          choices: [
+            {
+              index: 0,
+              message: { role: 'assistant', content: quickTitle },
+              finish_reason: 'stop',
+            },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        });
+      }
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders();
+      res.write(`data: ${JSON.stringify({
+        id: completionId,
+        object: 'chat.completion.chunk',
+        created,
+        model: route.canonicalId,
+        choices: [{ index: 0, delta: { role: 'assistant', content: quickTitle }, finish_reason: null }],
+      })}\n\n`);
+      res.write(`data: ${JSON.stringify({
+        id: completionId,
+        object: 'chat.completion.chunk',
+        created,
+        model: route.canonicalId,
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+      })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
     const toolChoice = body.tool_choice;
 
     const completionId = `chatcmpl-${randomUUID().replace(/-/g, '').slice(0, 24)}`;

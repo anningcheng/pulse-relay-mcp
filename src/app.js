@@ -7,6 +7,7 @@ import { PulseScheduler } from './scheduler.js';
 import { createMcpHandler } from './mcp-server.js';
 import { installChatApi } from './chat-api.js';
 import { installResponsesApi } from './responses-api.js';
+import { installClaudeApi } from './claude-api.js';
 import { renderConsoleHtml } from './console-ui.js';
 
 const MCP_READ_ONLY_METHODS = new Set([
@@ -137,10 +138,12 @@ export function createApp(db, config, options = {}) {
   const scheduler = new PulseScheduler({ db, webhooks, telemetry, config });
   const mcpHandler = createMcpHandler(scheduler, webhooks);
 
-  // OpenAI-compatible APIs (API key protected)
+  // OpenAI & Claude-compatible APIs (API key protected)
   app.use('/v1', requireApiKey);
+  app.use('/claude/v1', requireApiKey);
   installChatApi(app, scheduler, config);
   const responsesRuntime = installResponsesApi(app, scheduler, config);
+  installClaudeApi(app, scheduler, config);
 
   // Telemetry & operational metrics (API key protected)
   app.get('/metrics', requireApiKey, (_req, res) => {
