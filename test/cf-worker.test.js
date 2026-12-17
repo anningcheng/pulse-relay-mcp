@@ -13,6 +13,10 @@ function createMockDoState() {
       sql: {
         exec(sql, ...params) {
           const trimmed = String(sql).trim();
+          // Mirror real Cloudflare DO SQLite: forbid SQL BEGIN/COMMIT/ROLLBACK statements
+          if (/^(BEGIN|COMMIT|ROLLBACK)\b/i.test(trimmed)) {
+            throw new Error('Use state.storage.transactionSync() instead of SQL BEGIN/COMMIT/ROLLBACK');
+          }
           const isRead = /^(SELECT|PRAGMA)\b/i.test(trimmed);
           const stmt = rawDb.prepare(trimmed);
           if (isRead) {
@@ -23,9 +27,11 @@ function createMockDoState() {
             };
           }
           const info = stmt.run(...params);
+          const changes = Number(info?.changes ?? 0);
+          // Mirror real Cloudflare DO SQLite: rowsWritten includes index B-tree writes (>1 for 1-row update)
           return {
             toArray: () => [],
-            rowsWritten: Number(info?.changes ?? 0),
+            rowsWritten: changes > 0 ? changes + 2 : 0,
           };
         },
       },

@@ -3,6 +3,9 @@ main = "cf/worker.js"
 compatibility_date = "2025-05-01"
 compatibility_flags = ["nodejs_compat"]
 
+[observability]
+enabled = true
+
 [durable_objects]
 bindings = [
   { name = "PULSE_RELAY", class_name = "PulseRelayDO" }
