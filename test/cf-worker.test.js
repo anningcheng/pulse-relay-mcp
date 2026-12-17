@@ -204,7 +204,43 @@ test('Cloudflare PulseRelayDO end-to-end: /health, /v1/models, OAuth 2.1, MCP 20
   assert.ok(sseText.includes('CF SSE works!'));
   assert.ok(sseText.includes('[DONE]'));
 
-  // 6. Claude count_tokens works inside CF DO
+  // 6. Standard MCP SDK StreamableHTTPServerTransport (non-2026-07-28) works without explicit Host header
+  const initRes = await doInstance.fetch(
+    new Request('https://pulse.cf.test/mcp', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${mcpToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'chatgpt-test', version: '1.0' } },
+      }),
+    }),
+  );
+  assert.equal(initRes.status, 200);
+  const initJson = await initRes.json();
+  assert.equal(initJson.result?.serverInfo?.name, 'pulse-relay');
+
+  const sdkToolsRes = await doInstance.fetch(
+    new Request('https://pulse.cf.test/mcp', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${mcpToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/list', params: {} }),
+    }),
+  );
+  assert.equal(sdkToolsRes.status, 200);
+  const sdkToolsJson = await sdkToolsRes.json();
+  assert.ok(Array.isArray(sdkToolsJson.result?.tools) && sdkToolsJson.result.tools.length >= 6);
+
+  // 7. Claude count_tokens works inside CF DO
   const ctRes = await doInstance.fetch(
     new Request('https://pulse.cf.test/v1/messages/count_tokens', {
       method: 'POST',

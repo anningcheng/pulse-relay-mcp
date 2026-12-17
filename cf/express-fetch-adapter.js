@@ -15,6 +15,9 @@ export async function handleFetchWithExpress(app, request) {
   request.headers.forEach((value, key) => {
     headers[key.toLowerCase()] = value;
   });
+  if (!headers.host && urlObj.host) {
+    headers.host = urlObj.host;
+  }
 
   // Buffer body once so Express body-parsers (`express.json` / `express.urlencoded`) work identically.
   let bodyBuf = Buffer.alloc(0);
@@ -40,6 +43,7 @@ export async function handleFetchWithExpress(app, request) {
   req.url = urlObj.pathname + urlObj.search;
   req.originalUrl = req.url;
   req.headers = headers;
+  req.rawHeaders = Object.entries(headers).flat();
   req.complete = false;
   req.on('end', () => {
     req.complete = true;
